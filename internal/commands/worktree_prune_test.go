@@ -14,8 +14,9 @@ type pruneOut struct {
 	Repaired []string `json:"repaired"`
 	Dropped  []string `json:"dropped"`
 	Removed  []struct {
-		Name string `json:"name"`
-		Path string `json:"path"`
+		Name     string   `json:"name"`
+		Path     string   `json:"path"`
+		Commands []string `json:"commands"`
 	} `json:"removed"`
 	Kept []struct {
 		Name    string   `json:"name"`

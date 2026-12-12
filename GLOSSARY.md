@@ -52,6 +52,10 @@ _Avoid_: env vault (sounds like secrets management), env dir (ambiguous).
 Shell commands listed in the **mws config**, run via `sh -c` with the **Port lease** in their environment. Per-**Native repo** ones (`[[repos.setup]]`, cwd = the repo) run when the repo is cloned by `mws clone`, `mws include` or `mws worktree new`. Root-level ones (`[[setup]]`, cwd = the **Working copy** root; `[[worktrees.setup]]` for a **Worktree**) run after every **Render**: clone, include, `env sync`, `ports claim`, `ports release`. Opt-in: the user is prompted before execution and can override the prompt with `--setup` / `--no-setup`; without a terminal one of the two is required.
 _Avoid_: hooks (implies a broader lifecycle that does not exist), scripts (overloaded with package.json's name-keyed semantics).
 
+**Remove commands**:
+Shell commands listed in the **mws config** under `[[worktrees.remove]]`, run via `sh -c` in a **Worktree**'s root with the same environment as **Setup commands**, to release what the worktree owns outside its directory (a database, a background process) before mws removes it. They run once the worktree has passed every check on its work and before the check for processes running in it; a non-zero exit keeps the worktree. Not prompted for; `--no-remove-commands` skips them.
+_Avoid_: teardown hooks, cleanup scripts.
+
 **Port slot**:
 A small integer `k >= 1` a **Working copy** may claim with `mws ports claim` (or `mws clone --ports`), giving it port `base + k * stride` for every port named under `[ports]` in the **mws config**. A copy with no slot is on the **default ports** (slot 0, the `base` values), which is a legitimate state and the one every copy starts in. Slots are never shared by live copies; a **Worktree** shares its copy's slot.
 _Avoid_: port block, offset, registry entry.

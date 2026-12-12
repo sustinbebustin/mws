@@ -500,7 +500,7 @@ func TestWtRmRefusesWhileAForeignProcessRunsInside(t *testing.T) {
 		t.Fatalf("exit %d, want 3\nstderr: %s", res.code, res.stderr)
 	}
 	e := decodeError(t, res)
-	if e.Code != "refused" || !strings.Contains(e.Message, strconv.Itoa(agent.Process.Pid)) || !strings.Contains(e.Message, "nothing was removed") {
+	if e.Code != "refused" || !strings.Contains(e.Message, strconv.Itoa(agent.Process.Pid)) || !strings.Contains(e.Message, "it was not removed") {
 		t.Fatalf("error = %+v, want refused naming pid %d", e, agent.Process.Pid)
 	}
 	if _, err := os.Stat(filepath.Join(f.wtPath("x"), project.WorktreeMarkerFileName)); err != nil {

@@ -33,13 +33,16 @@ the mws layout. Each subcommand reads the hook's JSON payload on stdin.
                  A setup failure warns and still exits 0; any other failure
                  exits 1 so Claude creates nothing.
   remove         WorktreeRemove. Payload {worktree_path}. Removes the worktree
-                 like ` + "`mws wt rm`" + ` without --force; exits 1 on any refusal
-                 so Claude keeps the directory.
+                 like ` + "`mws wt rm`" + ` without --force, running its
+                 [[worktrees.remove]] commands; exits 1 on any refusal or
+                 failed command so Claude keeps the directory.
   subagent-stop  SubagentStop. Payload {cwd, agent_id}. Always exits 0. When
                  cwd is in the worktree agent-<agent_id> and mws manages it,
                  removes it only if every native repo is clean and no branch
-                 holds a commit no other ref reaches; otherwise keeps it and
-                 says why on stderr. Any other worktree is left alone.
+                 holds a commit no other ref reaches, running its
+                 [[worktrees.remove]] commands first; otherwise, or when one
+                 of them fails, keeps it and says why on stderr. Any other
+                 worktree is left alone.
 
 Wire them in .claude/settings.json as command hooks, e.g.
   "WorktreeCreate": [{"hooks": [{"type": "command", "command": "mws wt hook create"}]}]`
@@ -78,9 +81,8 @@ func newWorktreeHookCmd() *cobra.Command {
 			// finishing, so even stray arguments must not fail it.
 			Args: cobra.ArbitraryArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
-				r := reporterFor(cmd.ErrOrStderr())
-				if err := runHookSubagentStop(cmd.Context(), r, cmd.InOrStdin()); err != nil {
-					r.Warn(err.Error())
+				if err := runHookSubagentStop(cmd.Context(), cmd.InOrStdin(), cmd.ErrOrStderr()); err != nil {
+					reporterFor(cmd.ErrOrStderr()).Warn(err.Error())
 				}
 				return nil
 			},
@@ -172,7 +174,10 @@ func runHookRemove(ctx context.Context, in io.Reader, errW io.Writer) error {
 		return fmt.Errorf("%s is not the root of a worktree mws manages, so mws will not remove it; nothing was removed; inspect it and remove it by hand if it is yours", p.WorktreePath)
 	}
 	r := reporterFor(errW)
-	removed, err := worktree.Remove(ctx, r, worktree.RemoveOptions{Workspace: ws, Config: cfg, Names: []string{name}})
+	removed, err := worktree.Remove(ctx, r, worktree.RemoveOptions{
+		Workspace: ws, Config: cfg, Names: []string{name},
+		RunCommand: removeCommandRunner(r, errW, ws, cfg, false),
+	})
 	if err != nil {
 		return err
 	}
@@ -195,7 +200,8 @@ const agentWorktreePrefix = "agent-"
 // with its session's cwd, which may be another worktree; that one is never
 // touched. A nil error with nothing removed means cwd was not in the agent's
 // own worktree.
-func runHookSubagentStop(ctx context.Context, r Reporter, in io.Reader) error {
+func runHookSubagentStop(ctx context.Context, in io.Reader, errW io.Writer) error {
+	r := reporterFor(errW)
 	var p subagentStopPayload
 	if err := decodePayload(in, &p); err != nil {
 		return err
@@ -220,7 +226,10 @@ func runHookSubagentStop(ctx context.Context, r Reporter, in io.Reader) error {
 	if !managed {
 		return nil
 	}
-	removed, err := worktree.Remove(ctx, r, worktree.RemoveOptions{Workspace: ws, Config: cfg, Names: []string{name}, OnlyIfMerged: true})
+	removed, err := worktree.Remove(ctx, r, worktree.RemoveOptions{
+		Workspace: ws, Config: cfg, Names: []string{name}, OnlyIfMerged: true,
+		RunCommand: removeCommandRunner(r, errW, ws, cfg, false),
+	})
 	if err != nil {
 		return fmt.Errorf("kept worktree %s: %w", name, err)
 	}

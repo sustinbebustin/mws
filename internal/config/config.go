@@ -73,6 +73,8 @@ type Worktrees struct {
 	RepoSetup *bool `toml:"repo_setup,omitempty"`
 	// Setup lists commands run in the worktree root after creation.
 	Setup []SetupCommand `toml:"setup,omitempty"`
+	// Remove lists commands run in the worktree root before it is removed.
+	Remove []SetupCommand `toml:"remove,omitempty"`
 }
 
 // WorktreePolicy is the resolved worktree behaviour, with defaults applied.
@@ -81,6 +83,7 @@ type WorktreePolicy struct {
 	BranchPrefix string
 	RepoSetup    bool
 	Setup        []SetupCommand
+	Remove       []SetupCommand
 }
 
 // WorktreePolicy resolves the effective worktree policy for this config,
@@ -101,6 +104,7 @@ func (c *Config) WorktreePolicy() WorktreePolicy {
 		p.RepoSetup = *w.RepoSetup
 	}
 	p.Setup = w.Setup
+	p.Remove = w.Remove
 	return p
 }
 
@@ -182,8 +186,9 @@ type EnvMapping struct {
 	Target string `toml:"target"`
 }
 
-// SetupCommand is one shell command run by `mws clone` against the new working
-// copy's native repo directory after clone and env-copy succeed.
+// SetupCommand is one `cmd` entry of a setup list ([[repos.setup]], [[setup]],
+// [[worktrees.setup]]) or of [[worktrees.remove]]: a shell string run via
+// `sh -c`.
 type SetupCommand struct {
 	Cmd string `toml:"cmd"`
 }

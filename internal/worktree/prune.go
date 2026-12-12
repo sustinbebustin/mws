@@ -2,6 +2,7 @@ package worktree
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,6 +20,9 @@ type PruneOptions struct {
 	Config    *config.Config
 	// DryRun reports what prune would do and changes nothing.
 	DryRun bool
+	// RunCommand runs the [[worktrees.remove]] commands of each worktree prune
+	// removes, as RemoveOptions.RunCommand. Nil skips them.
+	RunCommand CommandRunner
 }
 
 // Kept is a managed worktree prune left in place, with every reason why.
@@ -41,9 +45,13 @@ type PruneResult struct {
 }
 
 // Prune repairs stale anchors, drops registrations of vanished worktrees,
-// then removes every managed worktree of the copy that is clean, idle and
-// fully merged (no detached inner repo, as RemoveOptions.OnlyIfMerged),
-// keeping the one the caller runs in.
+// then removes every managed worktree of the copy that is clean and fully
+// merged (no detached inner repo, as RemoveOptions.OnlyIfMerged) and, once
+// its remove commands have run, idle, keeping the one the caller runs in.
+//
+// A worktree whose remove command fails is kept and listed in Kept; Prune
+// goes on with the rest and then returns the complete result together with an
+// error holding a *RemoveCommandError for each.
 func Prune(ctx context.Context, r Reporter, opts PruneOptions) (PruneResult, error) {
 	ws := opts.Workspace
 	res := PruneResult{DryRun: opts.DryRun, Repaired: []string{}, Dropped: []string{}, Removed: []Removed{}, Kept: []Kept{}}
@@ -75,34 +83,60 @@ func Prune(ctx context.Context, r Reporter, opts PruneOptions) (PruneResult, err
 	if err != nil {
 		return res, err
 	}
+	cmds := removeCommands(opts.Config.WorktreePolicy(), opts.RunCommand)
+	var failed []error
 	for i := range entries {
 		e := &entries[i]
 		if e.State != Managed {
 			continue
 		}
-		if reasons := keepReasons(e, ws.Worktree); len(reasons) > 0 {
+		keep := func(reasons ...string) {
 			res.Kept = append(res.Kept, Kept{Name: e.Name, Path: e.Path, Reasons: reasons})
+		}
+		if reasons := keepReasons(e, ws.Worktree); len(reasons) > 0 {
+			keep(reasons...)
 			continue
 		}
 		if opts.DryRun {
-			res.Removed = append(res.Removed, Removed{Name: e.Name, Path: e.Path, Branches: []BranchOutcome{}})
+			if len(e.Live) > 0 {
+				inUse := &inUseError{name: e.Name, root: e.Path, pids: e.Live}
+				if len(cmds) == 0 {
+					keep(inUse.reason())
+					continue
+				}
+				r.Warn(inUse.untilCommandsRun())
+			}
+			res.Removed = append(res.Removed, Removed{Name: e.Name, Path: e.Path, Branches: []BranchOutcome{}, Commands: cmds})
 			continue
 		}
-		removed, err := Remove(ctx, r, RemoveOptions{Workspace: ws, Config: opts.Config, Names: []string{e.Name}, OnlyIfMerged: true})
+		removed, err := Remove(ctx, r, RemoveOptions{Workspace: ws, Config: opts.Config, Names: []string{e.Name}, OnlyIfMerged: true, RunCommand: opts.RunCommand})
+		var inUse *inUseError
+		var cmdErr *RemoveCommandError
 		switch {
-		case err != nil && clierr.KindOf(err) == clierr.Refused:
-			// Changed since it was listed, e.g. an agent started or committed inside it.
-			res.Kept = append(res.Kept, Kept{Name: e.Name, Path: e.Path, Reasons: []string{err.Error()}})
-		case err != nil:
-			return res, err
-		default:
+		case err == nil:
 			res.Removed = append(res.Removed, removed...)
+		case errors.As(err, &inUse):
+			keep(inUse.reason())
+		case errors.As(err, &cmdErr):
+			keep(cmdErr.Reason())
+			failed = append(failed, err)
+		case clierr.KindOf(err) == clierr.Refused:
+			// Changed since it was listed, e.g. an agent committed inside it.
+			keep(err.Error())
+		default:
+			return res, err
 		}
+	}
+	if len(failed) > 0 {
+		return res, &clierr.Error{Kind: clierr.Failure, Err: errors.Join(failed...)}
 	}
 	return res, nil
 }
 
-// keepReasons lists why prune must not remove e; empty means it may.
+// keepReasons lists why prune must not even try to remove e; empty means it
+// may. A running process is no reason by itself, since the worktree's remove
+// commands may stop it: Remove checks that once they have run. It is still
+// listed next to the other reasons.
 func keepReasons(e *Entry, callerWorktree string) []string {
 	var reasons []string
 	if e.Path == callerWorktree {
@@ -120,13 +154,13 @@ func keepReasons(e *Entry, callerWorktree string) []string {
 	if len(e.RootFiles) > 0 {
 		reasons = append(reasons, "untracked or changed files at the root: "+strings.Join(e.RootFiles, ", "))
 	}
-	if len(e.Live) > 0 {
-		reasons = append(reasons, "in use by process(es) "+e.Live.Join(", "))
-	}
 	for _, r := range e.Repos {
 		if reason, ok := unmergedRepo(r.Folder, r.Branch, r.UniqueCommits); ok {
 			reasons = append(reasons, reason)
 		}
+	}
+	if len(reasons) > 0 && len(e.Live) > 0 {
+		reasons = append(reasons, (&inUseError{pids: e.Live}).reason())
 	}
 	return reasons
 }

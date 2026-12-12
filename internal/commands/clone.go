@@ -634,6 +634,16 @@ func collectSetup(repos []config.Repo) []setupItem {
 	return out
 }
 
+// shellCommand prepares `sh -c line` in dir with the working copy's export
+// set added to the environment and no stdin: how every setup and remove
+// command of the config runs.
+func shellCommand(ctx context.Context, dir, line string, exports ports.Exports) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "sh", "-c", line)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), exports.Environ()...)
+	return cmd
+}
+
 // runSetup executes items in order against target/<folder>, with the working
 // copy's export set added to the environment. Commands inside a single repo
 // run sequentially and stop at the first non-zero exit; failures in one repo
@@ -654,12 +664,9 @@ func runSetup(ctx context.Context, r Reporter, target string, exports ports.Expo
 		r.Info(fmt.Sprintf("$ %s", it.Cmd))
 		start := time.Now()
 
-		cmd := exec.CommandContext(ctx, "sh", "-c", it.Cmd)
-		cmd.Dir = filepath.Join(target, it.Folder)
-		cmd.Env = append(os.Environ(), exports.Environ()...)
+		cmd := shellCommand(ctx, filepath.Join(target, it.Folder), it.Cmd, exports)
 		cmd.Stdout = stdout
 		cmd.Stderr = stderr
-		cmd.Stdin = nil
 
 		if err := cmd.Run(); err != nil {
 			r.Fail(fmt.Sprintf("%s: %s (%v)", it.Folder, it.Cmd, err))

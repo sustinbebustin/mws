@@ -85,6 +85,80 @@ type RemoveOptions struct {
 	// inner branch holding a commit no other ref reaches, so its directory
 	// survives along with the branch.
 	OnlyIfMerged bool
+	// RunCommand runs the [[worktrees.remove]] commands of each worktree once
+	// it has passed the checks on its work and before its in-use check. Nil
+	// skips them.
+	RunCommand CommandRunner
+}
+
+// CommandRunner runs one [[worktrees.remove]] command through `sh -c` with
+// its cwd at root, a worktree root. An error means the command failed or
+// could not start.
+type CommandRunner func(ctx context.Context, root, cmd string) error
+
+// removeCommands lists the [[worktrees.remove]] commands a removal runs, in
+// config order without blank entries: none when run is nil.
+func removeCommands(policy config.WorktreePolicy, run CommandRunner) []string {
+	cmds := []string{}
+	if run == nil {
+		return cmds
+	}
+	for _, c := range policy.Remove {
+		if cmd := strings.TrimSpace(c.Cmd); cmd != "" {
+			cmds = append(cmds, cmd)
+		}
+	}
+	return cmds
+}
+
+// RemoveCommandError reports the [[worktrees.remove]] command whose failure
+// kept its worktree.
+type RemoveCommandError struct {
+	Worktree string
+	Cmd      string
+	// Err is the command's failure, e.g. "exit status 1".
+	Err error
+}
+
+func (e *RemoveCommandError) Error() string {
+	return fmt.Sprintf("worktree %s: %s; %s was not removed; fix the cause, then retry, or rerun `mws wt rm %s` with --no-remove-commands to skip the commands or with --force to remove it even when they fail",
+		e.Worktree, e.Reason(), e.Worktree, e.Worktree)
+}
+
+func (e *RemoveCommandError) Unwrap() error { return e.Err }
+
+// Reason names the command and how it failed.
+func (e *RemoveCommandError) Reason() string {
+	return fmt.Sprintf("[[worktrees.remove]] command %#q failed (%v)", e.Cmd, e.Err)
+}
+
+// inUseError refuses a worktree that a process outside the caller's own tree
+// works in: removing it would pull the directory from under that process.
+type inUseError struct {
+	name, root string
+	pids       PIDs
+	// ranCommands is set when the worktree's remove commands ran first.
+	ranCommands bool
+}
+
+func (e *inUseError) Error() string {
+	return fmt.Sprintf("worktree %s is %s in %s; it was not removed; stop those processes (or wait for the agent to finish), then retry", e.name, e.reason(), e.root)
+}
+
+// untilCommandsRun is the dry-run warning for a worktree in use whose remove
+// commands, which a dry run does not run, may yet stop the processes.
+func (e *inUseError) untilCommandsRun() string {
+	return fmt.Sprintf("worktree %s is %s; it is removed only if its [[worktrees.remove]] commands stop them", e.name, e.reason())
+}
+
+// reason names the processes, and says when the remove commands left them
+// running.
+func (e *inUseError) reason() string {
+	reason := "in use by process(es) " + e.pids.Join(", ")
+	if e.ranCommands {
+		reason += " that its [[worktrees.remove]] commands left running"
+	}
+	return reason
 }
 
 // BranchOutcome says what happened to one inner repo's branch.
@@ -103,6 +177,11 @@ type Removed struct {
 	Name     string          `json:"name"`
 	Path     string          `json:"path"`
 	Branches []BranchOutcome `json:"branches"`
+	// Commands lists the [[worktrees.remove]] commands run, in order.
+	Commands []string `json:"commands"`
+	// FailedCommands lists those of Commands that failed; only a forced
+	// removal goes ahead after one.
+	FailedCommands []string `json:"failed_commands,omitempty"`
 }
 
 // target is one worktree that passed every safety check.
@@ -116,30 +195,44 @@ type target struct {
 type Checked struct {
 	Name string `json:"name"`
 	Path string `json:"path"`
+	// Commands lists the [[worktrees.remove]] commands a removal would run.
+	Commands []string `json:"commands"`
 }
 
-// Check runs every check Remove runs -- managed, clean unless forced, merged
+// Check runs the checks Remove runs -- managed, clean unless forced, merged
 // when asked, no foreign process inside -- and reports the worktrees that
-// would be removed, changing nothing.
+// would be removed and the remove commands that would run, changing and
+// running nothing. A worktree in use is refused only when no remove command
+// would run; otherwise Check warns, since those commands may stop the
+// processes.
 func Check(ctx context.Context, r Reporter, opts RemoveOptions) ([]Checked, error) {
 	targets, err := check(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseLive(r, targets); err != nil {
-		return nil, err
-	}
+	cmds := removeCommands(opts.Config.WorktreePolicy(), opts.RunCommand)
 	out := make([]Checked, len(targets))
 	for i, t := range targets {
-		out[i] = Checked{Name: t.name, Path: t.root}
+		if pids := liveIn(r, t); len(pids) > 0 {
+			inUse := &inUseError{name: t.name, root: t.root, pids: pids}
+			if len(cmds) == 0 {
+				return nil, &clierr.Error{Kind: clierr.Refused, Err: inUse}
+			}
+			r.Warn(inUse.untilCommandsRun())
+		}
+		out[i] = Checked{Name: t.name, Path: t.root, Commands: cmds}
 	}
 	return out, nil
 }
 
-// Remove removes the named worktrees of the workspace's copy. Every worktree
-// is checked first (see Check), and nothing is removed if any check refuses.
-// If the process's working directory is inside a target, Remove first changes
-// it to the meta root.
+// Remove removes the named worktrees of the workspace's copy. The checks on
+// each worktree's work (see check) run for every name first, and nothing
+// changes if one refuses. Then each worktree in turn has its remove commands
+// run, is refused if a process still works in it, and is removed. The first
+// worktree that fails stops Remove: the ones before it are removed and
+// returned with the error, the ones after it are untouched. If the process's
+// working directory is inside a target, Remove first changes it to the meta
+// root.
 func Remove(ctx context.Context, r Reporter, opts RemoveOptions) ([]Removed, error) {
 	ws := opts.Workspace
 	policy := opts.Config.WorktreePolicy()
@@ -150,24 +243,52 @@ func Remove(ctx context.Context, r Reporter, opts RemoveOptions) ([]Removed, err
 	if err := leaveTargets(ws.MetaRoot, targets); err != nil {
 		return nil, failuref("leave the worktree before removing it: %w", err)
 	}
-	if err := refuseLive(r, targets); err != nil {
-		return nil, err
-	}
 
 	out := make([]Removed, 0, len(targets))
 	for _, t := range targets {
+		ran, failed, err := runRemoveCommands(ctx, r, t, opts)
+		if err != nil {
+			return out, err
+		}
+		if pids := liveIn(r, t); len(pids) > 0 {
+			return out, &clierr.Error{Kind: clierr.Refused, Err: &inUseError{name: t.name, root: t.root, pids: pids, ranCommands: len(ran) > 0}}
+		}
 		removed, err := removeOne(ctx, ws.MetaRoot, policy, t, opts)
 		if err != nil {
 			return out, err
 		}
+		removed.Commands, removed.FailedCommands = ran, failed
 		r.OK(fmt.Sprintf("Removed worktree %s", t.name))
 		out = append(out, removed)
 	}
 	return out, nil
 }
 
-// check resolves every named worktree and runs the per-worktree safety
-// checks; the first refusal stops it.
+// runRemoveCommands runs the [[worktrees.remove]] commands in t's root, in
+// order. The first failure stops them and keeps the worktree, unless the
+// removal is forced: then every command runs and a failure only warns, since
+// the directory goes either way. It returns the commands run and, of those,
+// the ones that failed.
+func runRemoveCommands(ctx context.Context, r Reporter, t target, opts RemoveOptions) (ran, failed []string, err error) {
+	ran = []string{}
+	for _, cmd := range removeCommands(opts.Config.WorktreePolicy(), opts.RunCommand) {
+		ran = append(ran, cmd)
+		runErr := opts.RunCommand(ctx, t.root, cmd)
+		if runErr == nil {
+			continue
+		}
+		cmdErr := &RemoveCommandError{Worktree: t.name, Cmd: cmd, Err: runErr}
+		if !opts.Force {
+			return ran, nil, &clierr.Error{Kind: clierr.Failure, Err: cmdErr}
+		}
+		r.Warn(fmt.Sprintf("worktree %s: %s; removing it anyway (--force)", t.name, cmdErr.Reason()))
+		failed = append(failed, cmd)
+	}
+	return ran, failed, nil
+}
+
+// check resolves every named worktree and runs the checks that do not depend
+// on running processes; the first refusal stops it.
 func check(ctx context.Context, opts RemoveOptions) ([]target, error) {
 	ws := opts.Workspace
 	policy := opts.Config.WorktreePolicy()
@@ -303,19 +424,15 @@ func leaveTargets(metaRoot string, targets []target) error {
 	return nil
 }
 
-// refuseLive refuses when a process outside the caller's own tree has its
-// cwd inside a target, and warns when that cannot be checked.
-func refuseLive(r Reporter, targets []target) error {
+// liveIn returns the pids of the processes outside the caller's own tree
+// whose cwd is inside t, and warns when that cannot be checked.
+func liveIn(r Reporter, t target) PIDs {
 	live := scanProcesses()
 	if !live.supported {
-		r.Warn("cannot list process working directories on this system, so worktrees were not checked for running processes")
+		r.Warn(fmt.Sprintf("cannot list process working directories on this system, so worktree %s was not checked for running processes", t.name))
 		return nil
 	}
-	entries := make([]Entry, len(targets))
-	for i, t := range targets {
-		entries[i] = Entry{Name: t.name, Path: t.root, Live: live.in(t.root)}
-	}
-	return RefuseLive(entries)
+	return live.in(t.root)
 }
 
 // RefuseLive refuses, naming every one, when a process outside the caller's
