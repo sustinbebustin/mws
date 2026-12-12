@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `mws wt rm a b` no longer checks every worktree for running processes before removing any. It still checks the work in every named worktree first, then handles one worktree at a time: remove commands, in-use check, removal. The first worktree that fails stops it, with the earlier ones removed and reported. The in-use refusal now reads `worktree <name> is in use by process(es) ...; it was not removed`.
 - `mws wt prune` picks clean, fully merged worktrees without regard to running processes and checks for them after the remove commands. A worktree still in use is kept and reported as before. A worktree whose remove command fails is kept and reported, the rest are pruned, and prune exits `1` with the full result (`--json` adds `error`).
 
+### Security
+- Built with Go 1.27.5, which fixes GO-2026-7038 in `encoding/json`.
+
 ## [0.9.1] - 2026-11-24
 
 ### Fixed
