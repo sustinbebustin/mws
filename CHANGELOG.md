@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-12
+
 ### Added
 - `[[worktrees.remove]]` commands in `.mws.toml`, the counterpart of `[[worktrees.setup]]`: `mws wt rm`, `mws wt prune`, `mws wt hook remove` and `mws wt hook subagent-stop` run them in the worktree root (`sh -c`, the working copy's exports, output on stderr) before removing it, so a worktree can release a database or stop a background process it owns. They run only after every check on the worktree's work has passed and before the check for running processes. A command that exits non-zero keeps the worktree and exits `1` (`subagent-stop` still exits `0`); `--force` removes anyway. `--no-remove-commands` on `rm` and `prune` skips them, `--dry-run` prints a `would run <cmd>` line for each, and `--json` lists them under `commands` for each removed worktree.
 
@@ -170,7 +172,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tag-driven release pipeline: pushing a `v*` tag publishes darwin and linux binaries (amd64 and arm64) to GitHub Releases via goreleaser, with checksums and a conventional-commit-grouped changelog.
 - Homebrew tap: every release pushes a formula to `sustinbebustin/homebrew-mws`, enabling `brew install sustinbebustin/mws/mws`.
 
-[Unreleased]: https://github.com/sustinbebustin/mws/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/sustinbebustin/mws/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/sustinbebustin/mws/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/sustinbebustin/mws/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/sustinbebustin/mws/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/sustinbebustin/mws/releases/tag/v0.8.1
