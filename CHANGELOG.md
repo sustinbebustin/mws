@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `[[worktrees.remove]]` commands in `.mws.toml`, the counterpart of `[[worktrees.setup]]`: `mws wt rm`, `mws wt prune`, `mws wt hook remove` and `mws wt hook subagent-stop` run them in the worktree root (`sh -c`, the working copy's exports, output on stderr) before removing it, so a worktree can release a database or stop a background process it owns. They run only after every check on the worktree's work has passed and before the check for running processes. A command that exits non-zero keeps the worktree and exits `1` (`subagent-stop` still exits `0`); `--force` removes anyway. `--no-remove-commands` on `rm` and `prune` skips them, `--dry-run` prints a `would run <cmd>` line for each, and `--json` lists them under `commands` for each removed worktree.
+
+### Changed
+- `mws wt rm a b` no longer checks every worktree for running processes before removing any. It still checks the work in every named worktree first, then handles one worktree at a time: remove commands, in-use check, removal. The first worktree that fails stops it, with the earlier ones removed and reported. The in-use refusal now reads `worktree <name> is in use by process(es) ...; it was not removed`.
+- `mws wt prune` picks clean, fully merged worktrees without regard to running processes and checks for them after the remove commands. A worktree still in use is kept and reported as before. A worktree whose remove command fails is kept and reported, the rest are pruned, and prune exits `1` with the full result (`--json` adds `error`).
+
 ## [0.9.1] - 2026-11-24
 
 ### Fixed
