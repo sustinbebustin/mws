@@ -39,6 +39,9 @@ working_copies_dir  = "<segment>" # optional; single path segment under the meta
   [[worktrees.setup]]             # optional; zero or more
     cmd = "<shell string>"        # passed to `sh -c`, cwd = the worktree root
 
+  [[worktrees.remove]]            # optional; zero or more
+    cmd = "<shell string>"        # passed to `sh -c`, cwd = the worktree root, before removal
+
 [ports]                           # optional; whole table may be omitted
   stride = 10                     # slot k moves every port by k * stride
   slots  = 50                     # optional cap on the highest claimable slot
@@ -95,7 +98,7 @@ Design rationale and trade-offs: [ADR-0005](./adr/0005-env-staging-via-copy.md).
 
 ### `[[repos.setup]]`
 
-Shell commands run by `mws clone` against the cloned repo as the last step (after env render succeeds for every repo). Each command runs via `sh -c <cmd>` with `cwd = <working-copy>/<folder>`, the user's `PATH` and environment inherited, and the copy's export set (`MWS_SLOT`, `MWS_PORT_<NAME>` and aliases, `[vars]`, the other builtins) added. `[[worktrees.setup]]` gets the same variables, from the worktree's working copy.
+Shell commands run by `mws clone` against the cloned repo as the last step (after env render succeeds for every repo). Each command runs via `sh -c <cmd>` with `cwd = <working-copy>/<folder>`, the user's `PATH` and environment inherited, and the copy's export set (`MWS_SLOT`, `MWS_PORT_<NAME>` and aliases, `[vars]`, the other builtins) added. `[[worktrees.setup]]` and `[[worktrees.remove]]` get the same variables, from the worktree's working copy.
 
 | Key   | Type   | Required | Notes |
 |-------|--------|----------|-------|
@@ -154,6 +157,15 @@ Design rationale: [ADR-0010](./adr/0010-soft-delete-working-copies.md).
 
 `[[worktrees.setup]]` entries (`cmd`, run via `sh -c` with cwd = the worktree root) run after the per-repo setup, for root-level steps such as `direnv allow`. Setup output streams to stderr. A file a setup command writes at the root counts as work there: `rm` refuses it without `--force` and `prune` keeps the worktree.
 
+`[[worktrees.remove]]` entries are the counterpart: **Remove commands** (`cmd`, run via `sh -c` with cwd = the worktree root and the same environment as setup commands) that release what the worktree owns outside its directory, such as a per-worktree database or a background process, before `mws wt rm`, `mws wt prune`, `mws wt hook remove` or `mws wt hook subagent-stop` removes it. Their output streams to stderr.
+
+- **Order.** They run only for a worktree that passed every check on its work (marked and registered, native repos clean, no unreachable detached commits, root files unchanged, and for `prune` and `subagent-stop` fully merged), so a worktree refused for holding work keeps its resources. The in-use check runs after them: a command that stops the worktree's processes lets the removal go ahead, and a worktree still in use afterwards is refused (`prune`: kept and reported).
+- **Failure.** A command that exits non-zero stops the rest and keeps the worktree, and mws exits `1` naming the command and its exit status (`subagent-stop` still exits `0` and says why on stderr). `prune` keeps that worktree, finishes the others and then exits `1`.
+- **`--force`** (`rm`) still runs every command, since the resource should not outlive the directory, but a failure only warns and the worktree is removed.
+- **`--no-remove-commands`** (`rm`, `prune`) skips them. The hook adapters always run them.
+- **`--dry-run`** prints one `would run <cmd>` line per command per worktree, before that worktree's `would remove <path>`, and runs nothing. It cannot tell whether the commands would stop the worktree's processes, so a worktree in use is refused (`prune`: kept) only when no command would run; otherwise it is listed with a `[WARN]` naming the processes.
+- **Several names.** `mws wt rm a b` checks the work in every named worktree before anything changes. Then each worktree in turn has its commands run, its in-use check, and its removal. The first that fails stops `rm`: earlier ones are removed and reported, later ones are untouched and their commands have not run.
+
 Commands (non-interactive; run from anywhere inside a working copy or one of its worktrees; results on stdout, progress on stderr):
 
 | Command | What it does |
@@ -162,11 +174,11 @@ Commands (non-interactive; run from anywhere inside a working copy or one of its
 | `mws wt ls [--all]` | List worktrees (`--all`: of every working copy) with per-repo `branch@sha`, dirty state, commits reachable from no other ref, pids running inside, and age. Also reports `orphan` (registered, directory gone) and `unmanaged` (no marker, or registered outside the worktrees dir) entries. With none, stdout is empty and `no worktrees in <copy>` goes to stderr. |
 | `mws wt path <name>` | Print the worktree's absolute path. |
 | `mws wt exec <name> -- <cmd> [args...]` | Run `<cmd>` with cwd = the worktree root and stdio inherited; mws exits with the command's exit code (4 when the worktree is not found, 1 when the command cannot start). |
-| `mws wt rm <name>... [--force] [--keep-branch] [--dry-run]` | Remove worktrees. Checks every name first; one refusal removes nothing. `--force` discards modified and untracked files, commits on a detached HEAD that no branch reaches, and root files mws did not create or that changed since creation; `--keep-branch` keeps every branch; `--dry-run` runs every check and lists what would be removed. `<prefix><name>` is deleted or reported as kept in every native repo that has it, even one whose worktree was switched to another branch or a detached HEAD. |
-| `mws wt prune [--dry-run]` | Repair stale registrations, run `git worktree prune` in the meta repo and every native repo, then remove every clean, idle, fully merged worktree (except the one it runs in, and any with a native repo on a detached HEAD). Reports what it kept and why. |
+| `mws wt rm <name>... [--force] [--keep-branch] [--dry-run] [--no-remove-commands]` | Remove worktrees. Checks the work in every name first, and one refusal changes nothing; then runs each worktree's `[[worktrees.remove]]` commands, checks it for running processes and removes it, one worktree at a time (see above). `--force` discards modified and untracked files, commits on a detached HEAD that no branch reaches, and root files mws did not create or that changed since creation, and removes even when a remove command fails; `--keep-branch` keeps every branch; `--dry-run` runs the checks and lists what would be run and removed. `<prefix><name>` is deleted or reported as kept in every native repo that has it, even one whose worktree was switched to another branch or a detached HEAD. |
+| `mws wt prune [--dry-run] [--no-remove-commands]` | Repair stale registrations, run `git worktree prune` in the meta repo and every native repo, then remove every clean, fully merged worktree that is idle once its `[[worktrees.remove]]` commands have run (except the one it runs in, and any with a native repo on a detached HEAD). Reports what it kept and why. |
 | `mws wt hook create\|remove\|subagent-stop` | Hidden adapters for Claude Code's `WorktreeCreate`, `WorktreeRemove` and `SubagentStop` hooks; they read the hook's JSON payload on stdin. `mws init` wires them into the skeleton's `.claude/settings.json`. `mws wt hook --help` documents each. |
 
-Exit codes: `0` ok, `1` failure, `2` usage, `3` refused by a safety check (unmanaged directory, modified or untracked files, unreachable detached commits, changed root files, live process, branch checked out elsewhere, repo mid-merge or rebase), `4` no worktree by that name (`path`, `exec`; `rm` only when every name is gone, otherwise it skips the missing ones and lists them under `not_found`). `hook create` and `hook remove` exit 1 for every error so Claude fails closed; `hook subagent-stop` always exits 0.
+Exit codes: `0` ok, `1` failure (including a `[[worktrees.remove]]` command that exits non-zero), `2` usage, `3` refused by a safety check (unmanaged directory, modified or untracked files, unreachable detached commits, changed root files, live process, branch checked out elsewhere, repo mid-merge or rebase), `4` no worktree by that name (`path`, `exec`; `rm` only when every name is gone, otherwise it skips the missing ones and lists them under `not_found`). `hook create` and `hook remove` exit 1 for every error so Claude fails closed; `hook subagent-stop` always exits 0.
 
 `--json` (a flag of `mws worktree`) makes `new`, `path`, `ls`, `rm` and `prune` print one JSON object on stdout; `exec` and `hook` do not print JSON.
 
@@ -175,17 +187,20 @@ new     {name, path, copy, branch, reused, repos:[{folder, path, branch, base?}]
 path    {name, path, copy}
 ls      {worktrees:[{name, path, copy, state, detail?, repos:[{folder, branch, sha?, dirty, unique_commits}],
                      root_files:[...], dirty, live:[pid], created?, age_seconds?}]}   # state: managed | orphan | unmanaged
-rm      {removed:[{name, path, branches:[{folder, branch, deleted, unique_commits, reason?}]}], not_found:[name]}
-rm --dry-run  {dry_run: true, removed:[{name, path}], not_found:[name]}
+rm      {removed:[{name, path, branches:[{folder, branch, deleted, unique_commits, reason?}],
+                   commands:[cmd], failed_commands?:[cmd]}], not_found:[name]}
+rm --dry-run  {dry_run: true, removed:[{name, path, commands:[cmd]}], not_found:[name]}
 prune   {dry_run, repaired:[...], dropped:[...], removed:[...as rm...], kept:[{name, path, reasons:[...]}]}
 error   {error:{code, message}}                  # code: usage | refused | not_found | failure | setup_failed
 ```
 
 `base` in `new` is a full commit id (the branch tip for a reused branch) and is omitted for a reused worktree. A setup failure under `--json` prints the full result object plus `error` (`setup_failed`) and exits 1.
 
-Related behavior of the other commands: `mws ls` appends `(+N worktrees)` to a copy; `mws rm <copy>` refuses while one of its worktrees has a live process and lists its worktrees in the confirmation; `mws restore` repairs the worktrees' git links; `mws relink` refreshes harness links in worktree roots; `mws trash prune|empty` prune stale meta worktree registrations; every render of a copy (`clone`, `include`, `restore`, `mws env sync`) also refreshes each of its worktrees' carried files (the lease, the env targets, the `[[renders]]` targets) whose content still matches the hash in `.mws-worktree.toml`, updates that hash, and leaves one edited in the worktree alone with a `[WARN]` naming the worktree and the file; `mws env stage` refuses inside a worktree.
+`commands` lists the `[[worktrees.remove]]` commands run for that worktree, in order (under `--dry-run`: the ones that would run); `failed_commands` is the subset that exited non-zero, present only after `--force`. When `rm` stops at a later name, or `prune` keeps a worktree whose remove command failed, the result object also carries `error` (`failure`) and the exit code is 1.
 
-Design rationale: [ADR-0011](./adr/0011-worktrees-are-children-of-a-working-copy.md).
+Related behavior of the other commands: `mws ls` appends `(+N worktrees)` to a copy; `mws rm <copy>` refuses while one of its worktrees has a live process, lists its worktrees in the confirmation and runs no `[[worktrees.remove]]` command (remove the worktrees first); `mws restore` repairs the worktrees' git links; `mws relink` refreshes harness links in worktree roots; `mws trash prune|empty` prune stale meta worktree registrations; every render of a copy (`clone`, `include`, `restore`, `mws env sync`) also refreshes each of its worktrees' carried files (the lease, the env targets, the `[[renders]]` targets) whose content still matches the hash in `.mws-worktree.toml`, updates that hash, and leaves one edited in the worktree alone with a `[WARN]` naming the worktree and the file; `mws env stage` refuses inside a worktree.
+
+Design rationale: [ADR-0011](./adr/0011-worktrees-are-children-of-a-working-copy.md); for the remove commands, [ADR-0016](./adr/0016-remove-commands-before-the-in-use-check.md).
 
 ### `[ports]`
 
@@ -427,3 +442,4 @@ The file is tracked by the meta workspace's git. Commit changes alongside the ha
 - [ADR-0011](./adr/0011-worktrees-are-children-of-a-working-copy.md) - why worktrees live inside the working copy
 - [ADR-0012](./adr/0012-headless-cli-contract.md) - prompts, output streams, exit codes and retries for agents and scripts
 - [ADR-0015](./adr/0015-per-copy-port-slots.md) - per-copy port slots, rendering, `[vars]` and root `[[setup]]`
+- [ADR-0016](./adr/0016-remove-commands-before-the-in-use-check.md) - when `[[worktrees.remove]]` commands run and what a failure does

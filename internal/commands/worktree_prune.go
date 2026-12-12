@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -12,7 +13,7 @@ import (
 )
 
 func newWorktreePruneCmd(jsonOut *bool) *cobra.Command {
-	var dryRun bool
+	var dryRun, noRemoveCommands bool
 	cmd := &cobra.Command{
 		Use:   "prune",
 		Short: "Remove every clean, idle, fully merged worktree",
@@ -22,37 +23,61 @@ func newWorktreePruneCmd(jsonOut *bool) *cobra.Command {
   2. runs git worktree prune in the meta repo and every native repo, dropping
      registrations whose directories are gone
   3. removes, like rm without --force, every managed worktree whose native
-     repos are clean and on a branch, that no process runs in, and whose
-     branches hold no commit missing from other refs; the worktree prune
-     runs in is kept
+     repos are clean and on a branch and whose branches hold no commit
+     missing from other refs: its [[worktrees.remove]] commands run first,
+     and it is kept if a process still runs in it afterwards; the worktree
+     prune runs in is kept
 
-It prints what it kept and why. --dry-run reports the same and changes nothing.`,
+It prints what it kept and why. A worktree whose remove command exits non-zero
+is kept; prune finishes the others, reports everything and exits 1.
+--no-remove-commands skips the commands. --dry-run reports the same, with a
+"would run <cmd>" line per remove command, and runs and changes nothing; a
+worktree in use is listed as kept only when no remove command would run.`,
 		Example: `  mws wt prune --dry-run
-  mws wt prune --json`,
+  mws wt prune --json
+  mws wt prune --no-remove-commands`,
 		Args: usageCheckedArgs(cobra.NoArgs, jsonOut),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runWorktreePrune(cmd.Context(), newOutput(cmd, *jsonOut), dryRun)
+			return runWorktreePrune(cmd.Context(), newOutput(cmd, *jsonOut), dryRun, noRemoveCommands)
 		},
 	}
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "report what would be repaired, dropped and removed; change nothing")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "report what would be repaired, dropped, run and removed; change nothing")
+	cmd.Flags().BoolVar(&noRemoveCommands, noRemoveCommandsFlag, false, "skip [[worktrees.remove]]")
 	return cmd
 }
 
-func runWorktreePrune(ctx context.Context, o output, dryRun bool) error {
+// wtPruneJSON is the `wt prune --json` shape. Error is set only when prune
+// finished but kept a worktree whose remove command failed.
+type wtPruneJSON struct {
+	worktree.PruneResult
+	Error *jsonError `json:"error,omitempty"`
+}
+
+func runWorktreePrune(ctx context.Context, o output, dryRun, noRemoveCommands bool) error {
 	ws, cfg, err := o.locate()
 	if err != nil {
 		return err
 	}
-	res, err := worktree.Prune(ctx, o.reporter(), worktree.PruneOptions{Workspace: ws, Config: cfg, DryRun: dryRun})
-	if err != nil {
+	r := o.reporter()
+	res, err := worktree.Prune(ctx, r, worktree.PruneOptions{
+		Workspace: ws, Config: cfg, DryRun: dryRun,
+		RunCommand: removeCommandRunner(r, o.stderr, ws, cfg, noRemoveCommands),
+	})
+	payload := wtPruneJSON{PruneResult: res}
+	var cmdErr *worktree.RemoveCommandError
+	switch {
+	case errors.As(err, &cmdErr):
+		// Prune finished: report what it did along with the failure.
+		payload.Error = toJSONError(err)
+	case err != nil:
 		return o.fail(err)
 	}
-	return o.result(res, func(w io.Writer) error {
+	return errors.Join(err, o.result(payload, func(w io.Writer) error {
 		if res.DryRun {
-			return printPruneDryRun(w, o.reporter(), res)
+			return printPruneDryRun(w, r, res)
 		}
 		return printPrune(w, res)
-	})
+	}))
 }
 
 // printPruneDryRun writes one "would <verb> <object>" line per planned change
@@ -66,7 +91,7 @@ func printPruneDryRun(w io.Writer, r Reporter, res worktree.PruneResult) error {
 		lines = append(lines, "would drop registration of "+p)
 	}
 	for _, rm := range res.Removed {
-		lines = append(lines, "would remove "+rm.Path)
+		lines = append(lines, wouldRemoveLines(rm.Commands, rm.Path)...)
 	}
 	for _, k := range res.Kept {
 		r.Info(fmt.Sprintf("kept %s: %s", k.Name, strings.Join(k.Reasons, "; ")))

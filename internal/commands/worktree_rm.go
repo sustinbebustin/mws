@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -16,7 +18,42 @@ import (
 )
 
 type wtRmFlags struct {
-	force, keepBranch, dryRun bool
+	force, keepBranch, dryRun, noRemoveCommands bool
+}
+
+// noRemoveCommandsFlag is the opt-out of [[worktrees.remove]], the removal
+// counterpart of `wt new --no-setup`.
+const noRemoveCommandsFlag = "no-remove-commands"
+
+// removeCommandRunner returns the runner of the [[worktrees.remove]] commands
+// for the worktrees of ws's working copy, or nil when skip is set. Each
+// command gets the copy's export set, as setup commands do, and streams its
+// output to w, so stdout stays reserved for the result.
+func removeCommandRunner(r Reporter, w io.Writer, ws *project.Workspace, cfg *config.Config, skip bool) worktree.CommandRunner {
+	if skip {
+		return nil
+	}
+	var heading string
+	return func(ctx context.Context, root, line string) error {
+		exports, err := workingCopy{metaRoot: ws.MetaRoot, cfg: cfg, path: ws.WorkingCopy}.exports()
+		if err != nil {
+			return fmt.Errorf("it did not run: %w", err)
+		}
+		if root != heading {
+			r.Heading(fmt.Sprintf("Remove: %s ...", filepath.Base(root)))
+			heading = root
+		}
+		r.Info("$ " + line)
+		start := time.Now()
+		cmd := shellCommand(ctx, root, line, exports)
+		cmd.Stdout = w
+		cmd.Stderr = w
+		if err := cmd.Run(); err != nil {
+			return err
+		}
+		r.Done(line, time.Since(start))
+		return nil
+	}
 }
 
 func newWorktreeRmCmd(jsonOut *bool) *cobra.Command {
@@ -31,28 +68,41 @@ tags or remote-tracking branches reach all of its commits and no other
 worktree has it checked out; otherwise it is kept and reported. --keep-branch
 keeps every branch.
 
-Every worktree is checked before anything is removed. rm refuses (exit 3) a
-directory that is not both marked and registered, a native repo with modified
-or untracked files or with commits on a detached HEAD that no branch reaches,
-root files mws did not create or that changed since creation (--force
-discards all three), and a worktree some process
-outside rm's own process tree is running in. The live check needs /proc; on
-other systems it is skipped with a warning.
+rm first checks the work in every named worktree, and one refusal (exit 3)
+changes nothing: a directory that is not both marked and registered, a native
+repo with modified or untracked files or with commits on a detached HEAD that
+no branch reaches, and root files mws did not create or that changed since
+creation (--force discards all three).
+
+Then, one worktree at a time: the [[worktrees.remove]] commands run in its
+root (sh -c, the working copy's exports, output on stderr), rm refuses (exit
+3) if a process outside its own process tree is still running there, and the
+worktree is removed. A command that exits non-zero keeps its worktree (exit
+1); with --force every command still runs and a failure only warns.
+--no-remove-commands skips them. The first worktree that fails stops rm: the
+ones before it are removed and reported, the ones after it are untouched and
+their commands have not run. The live check needs /proc; on other systems it
+is skipped with a warning.
 
 A name with no worktree exits 4 (not_found), so a retried rm can tell "already
-gone" from a failure. --dry-run runs every check and lists what would be
-removed, changing nothing.`,
+gone" from a failure. --dry-run runs the checks and prints "would run <cmd>"
+for each remove command and "would remove <path>" for each worktree, running
+and changing nothing; a worktree in use is refused only when no remove command
+would run, and otherwise gets a warning, since those commands may stop the
+processes.`,
 		Example: `  mws wt rm 04
   mws wt rm 04 --dry-run --json
-  mws wt rm 04 05 --keep-branch --json`,
+  mws wt rm 04 05 --keep-branch --json
+  mws wt rm 04 --no-remove-commands`,
 		Args: usageCheckedArgs(cobra.MinimumNArgs(1), jsonOut),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runWorktreeRm(cmd.Context(), newOutput(cmd, *jsonOut), args, f)
 		},
 	}
-	cmd.Flags().BoolVar(&f.force, "force", false, "discard modified and untracked files and unreachable detached commits in the native repos, and changed files at the root")
+	cmd.Flags().BoolVar(&f.force, "force", false, "discard modified and untracked files and unreachable detached commits in the native repos, and changed files at the root; remove even when a [[worktrees.remove]] command fails")
 	cmd.Flags().BoolVar(&f.keepBranch, "keep-branch", false, "keep every branch, merged or not")
-	cmd.Flags().BoolVar(&f.dryRun, "dry-run", false, "run every check and list what would be removed; change nothing")
+	cmd.Flags().BoolVar(&f.dryRun, "dry-run", false, "run the checks and list what would be run and removed; change nothing")
+	cmd.Flags().BoolVar(&f.noRemoveCommands, noRemoveCommandsFlag, false, "skip [[worktrees.remove]]")
 	return cmd
 }
 
@@ -72,7 +122,10 @@ func runWorktreeRm(ctx context.Context, o output, names []string, f wtRmFlags) e
 	for _, name := range missing {
 		r.Info(fmt.Sprintf("No worktree named %s; skipped", name))
 	}
-	opts := worktree.RemoveOptions{Workspace: ws, Config: cfg, Names: present, Force: f.force, KeepBranch: f.keepBranch}
+	opts := worktree.RemoveOptions{
+		Workspace: ws, Config: cfg, Names: present, Force: f.force, KeepBranch: f.keepBranch,
+		RunCommand: removeCommandRunner(r, o.stderr, ws, cfg, f.noRemoveCommands),
+	}
 
 	if f.dryRun {
 		checked, err := worktree.Check(ctx, r, opts)
@@ -85,7 +138,7 @@ func runWorktreeRm(ctx context.Context, o output, names []string, f wtRmFlags) e
 			NotFound []string           `json:"not_found"`
 		}{true, checked, missing}, func(w io.Writer) error {
 			for _, c := range checked {
-				if _, err := fmt.Fprintf(w, "would remove %s\n", c.Path); err != nil {
+				if _, err := fmt.Fprintln(w, strings.Join(wouldRemoveLines(c.Commands, c.Path), "\n")); err != nil {
 					return err
 				}
 			}
@@ -126,6 +179,16 @@ func splitMissing(ctx context.Context, ws *project.Workspace, cfg *config.Config
 		present = append(present, name)
 	}
 	return present, missing
+}
+
+// wouldRemoveLines are the dry-run lines for one worktree: a "would run" line
+// per remove command, then "would remove" for its root.
+func wouldRemoveLines(cmds []string, root string) []string {
+	lines := make([]string, 0, len(cmds)+1)
+	for _, cmd := range cmds {
+		lines = append(lines, "would run "+cmd)
+	}
+	return append(lines, "would remove "+root)
 }
 
 // printRemoved writes one line per removed worktree and one per kept branch.

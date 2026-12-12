@@ -384,7 +384,8 @@ func TestLoadWorktreesTable(t *testing.T) {
 	dir := t.TempDir()
 	body := "project_name = \"demo\"\n\n" +
 		"[worktrees]\ndir = \".trees\"\nbranch_prefix = \"agent/\"\nrepo_setup = false\n\n" +
-		"[[worktrees.setup]]\ncmd = \"direnv allow\"\n"
+		"[[worktrees.setup]]\ncmd = \"direnv allow\"\n\n" +
+		"[[worktrees.remove]]\ncmd = \"./stop-services\"\n"
 	if err := os.WriteFile(Path(dir), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -397,6 +398,7 @@ func TestLoadWorktreesTable(t *testing.T) {
 		BranchPrefix: "agent/",
 		RepoSetup:    false,
 		Setup:        []SetupCommand{{Cmd: "direnv allow"}},
+		Remove:       []SetupCommand{{Cmd: "./stop-services"}},
 	}
 	if got := c.WorktreePolicy(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("policy = %+v, want %+v", got, want)

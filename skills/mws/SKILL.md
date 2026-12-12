@@ -93,6 +93,7 @@ mws wt prune --dry-run                                # clean, idle, fully merge
 
 - `wt new` runs repo setup and `[[worktrees.setup]]` unless `--no-setup`; a setup failure keeps the worktree and exits 1.
 - `wt rm` deletes the `wt/<name>` branch only when its commits are reachable elsewhere, and reports the branches it kept. `--keep-branch` keeps all.
+- `wt rm`, `wt prune` and the worktree hooks run the `[[worktrees.remove]]` commands in a worktree's root once its work is known to be safe and before the check for running processes, so do not stop a worktree's services by hand first. A command that exits non-zero keeps the worktree and exits 1 naming the command: fix the cause and retry. `--dry-run` lists them as `would run <cmd>`; `--no-remove-commands` skips them, and only on the user's say-so, since the resources then outlive the worktree.
 - The skeleton wires Claude Code's worktree hooks to `mws wt hook`, so a worktree-isolated subagent lands in an mws worktree. Leave those hooks in `.claude/settings.json`.
 
 ## Repos, harness and env
