@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- A worktree can be listed and removed again after a native repo it was created from left the working copy, deleted by hand or deleted and cloned again. `mws wt ls`, `wt rm`, `wt rm --force`, `wt prune`, a repeated `wt new` and `mws rm <copy>` all used to fail on git's `not a git repository`, and no mws command could remove the worktree. The checkout left behind is now an orphaned checkout: `wt ls` shows it as `folder:(orphaned)` (`orphaned: true` under `--json`), `wt rm` refuses it (exit `3`) with the way out, because git cannot check it for unsaved work, and `wt rm --force` deletes it with the worktree, lists it under `orphaned`, and removes the other repos' worktrees and branches as usual. `wt prune` keeps such a worktree and says why.
+
 ## [0.10.0] - 2026-12-12
 
 ### Added
