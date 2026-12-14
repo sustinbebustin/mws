@@ -155,6 +155,10 @@ func keepReasons(e *Entry, callerWorktree string) []string {
 		reasons = append(reasons, "untracked or changed files at the root: "+strings.Join(e.RootFiles, ", "))
 	}
 	for _, r := range e.Repos {
+		if r.Orphaned {
+			reasons = append(reasons, fmt.Sprintf("orphaned checkout %s, which no native repo registers as a worktree; `mws wt rm %s --force` deletes it with the worktree", r.Folder, e.Name))
+			continue
+		}
 		if reason, ok := unmergedRepo(r.Folder, r.Branch, r.UniqueCommits); ok {
 			reasons = append(reasons, reason)
 		}

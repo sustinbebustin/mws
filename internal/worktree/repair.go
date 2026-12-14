@@ -40,7 +40,13 @@ func repair(ctx context.Context, metaRoot, copyPath, root string) error {
 		return err
 	}
 	for _, folder := range folders {
-		if err := git.RepairWorktree(ctx, filepath.Join(copyPath, folder), filepath.Join(root, folder)); err != nil {
+		src := filepath.Join(copyPath, folder)
+		// An orphaned checkout whose repo left the copy has nothing to
+		// reconnect with; it moves with the worktree as plain files.
+		if _, err := os.Lstat(filepath.Join(src, ".git")); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err := git.RepairWorktree(ctx, src, filepath.Join(root, folder)); err != nil {
 			return fmt.Errorf("%s: %w", folder, err)
 		}
 	}

@@ -23,27 +23,89 @@ type innerRepo struct {
 	dirty  bool
 }
 
-// readInnerRepos inspects every native repo worktree inside root.
-func readInnerRepos(ctx context.Context, copyPath, root string) ([]innerRepo, error) {
+// checkouts is what a worktree root holds in place of the copy's native repos.
+type checkouts struct {
+	// repos are the worktrees a native repo of the copy registers.
+	repos []innerRepo
+	// orphaned names the folders of the orphaned checkouts: ones no native
+	// repo of the copy registers as a worktree, because that repo was deleted
+	// or cloned again after the worktree was made. Their branches and commits
+	// went with the repo, and git cannot report on their files.
+	orphaned []string
+}
+
+// folders names every checkout in the root.
+func (c checkouts) folders() []string {
+	return append(folderNames(c.repos), c.orphaned...)
+}
+
+// readCheckouts inspects every checkout inside root.
+func readCheckouts(ctx context.Context, copyPath, root string) (checkouts, error) {
 	folders, err := nativeRepos(root)
 	if err != nil {
-		return nil, fmt.Errorf("list native repos in %s: %w", root, err)
+		return checkouts{}, fmt.Errorf("list native repos in %s: %w", root, err)
 	}
-	repos := make([]innerRepo, 0, len(folders))
+	c := checkouts{repos: make([]innerRepo, 0, len(folders))}
 	for _, folder := range folders {
 		ir := innerRepo{folder: folder, src: filepath.Join(copyPath, folder), dir: filepath.Join(root, folder)}
+		registered, err := registers(ctx, ir.src, ir.dir)
+		if err != nil {
+			return checkouts{}, fmt.Errorf("%s: list worktrees of %s: %w", folder, ir.src, err)
+		}
+		if !registered {
+			c.orphaned = append(c.orphaned, folder)
+			continue
+		}
 		if ir.branch, err = git.CurrentBranch(ctx, ir.dir); err != nil {
-			return nil, fmt.Errorf("%s: read branch: %w", folder, err)
+			return checkouts{}, fmt.Errorf("%s: read branch: %w", folder, err)
 		}
 		if ir.branch == "HEAD" {
 			ir.branch = ""
 		}
 		if ir.dirty, err = git.IsDirty(ctx, ir.dir); err != nil {
-			return nil, fmt.Errorf("%s: read status: %w", folder, err)
+			return checkouts{}, fmt.Errorf("%s: read status: %w", folder, err)
 		}
-		repos = append(repos, ir)
+		c.repos = append(c.repos, ir)
 	}
-	return repos, nil
+	return c, nil
+}
+
+// registers reports whether the copy's checkout at src lists dir among its
+// linked worktrees. It does not when src holds no repo, and when the repo
+// there was cloned again and so never made dir, even though dir's gitfile may
+// still resolve into it.
+func registers(ctx context.Context, src, dir string) (bool, error) {
+	if _, err := os.Lstat(filepath.Join(src, ".git")); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	wts, err := git.Worktrees(ctx, src)
+	if err != nil {
+		return false, err
+	}
+	for _, w := range wts {
+		if sameDir(w.Path, dir) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// sameDir reports whether a and b name one directory, however each is
+// spelled (a symlink on the way, another letter case on a case-insensitive
+// filesystem): a checkout taken for orphaned by spelling alone would be
+// deleted by a forced removal.
+func sameDir(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ai, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	bi, err := os.Stat(b)
+	return err == nil && os.SameFile(ai, bi)
 }
 
 // Resolve returns the root of the managed worktree called name in the
@@ -182,13 +244,16 @@ type Removed struct {
 	// FailedCommands lists those of Commands that failed; only a forced
 	// removal goes ahead after one.
 	FailedCommands []string `json:"failed_commands,omitempty"`
+	// Orphaned names the folders of the orphaned checkouts deleted with the
+	// worktree; only a forced removal deletes one.
+	Orphaned []string `json:"orphaned,omitempty"`
 }
 
 // target is one worktree that passed every safety check.
 type target struct {
-	name  string
-	root  string
-	repos []innerRepo
+	name string
+	root string
+	checkouts
 }
 
 // Checked is a worktree Check found safe to remove.
@@ -197,6 +262,9 @@ type Checked struct {
 	Path string `json:"path"`
 	// Commands lists the [[worktrees.remove]] commands a removal would run.
 	Commands []string `json:"commands"`
+	// Orphaned names the folders of the orphaned checkouts a removal would
+	// delete with the worktree.
+	Orphaned []string `json:"orphaned,omitempty"`
 }
 
 // Check runs the checks Remove runs -- managed, clean unless forced, merged
@@ -220,7 +288,7 @@ func Check(ctx context.Context, r Reporter, opts RemoveOptions) ([]Checked, erro
 			}
 			r.Warn(inUse.untilCommandsRun())
 		}
-		out[i] = Checked{Name: t.name, Path: t.root, Commands: cmds}
+		out[i] = Checked{Name: t.name, Path: t.root, Commands: cmds, Orphaned: t.orphaned}
 	}
 	return out, nil
 }
@@ -252,6 +320,9 @@ func Remove(ctx context.Context, r Reporter, opts RemoveOptions) ([]Removed, err
 		}
 		if pids := liveIn(r, t); len(pids) > 0 {
 			return out, &clierr.Error{Kind: clierr.Refused, Err: &inUseError{name: t.name, root: t.root, pids: pids, ranCommands: len(ran) > 0}}
+		}
+		for _, folder := range t.orphaned {
+			r.Warn(fmt.Sprintf("worktree %s: deleting orphaned checkout %s, which no native repo in %s registers as a worktree (--force)", t.name, folder, ws.WorkingCopy))
 		}
 		removed, err := removeOne(ctx, ws.MetaRoot, policy, t, opts)
 		if err != nil {
@@ -298,15 +369,19 @@ func check(ctx context.Context, opts RemoveOptions) ([]target, error) {
 		if err != nil {
 			return nil, err
 		}
-		repos, err := readInnerRepos(ctx, ws.WorkingCopy, root)
+		co, err := readCheckouts(ctx, ws.WorkingCopy, root)
 		if err != nil {
 			return nil, failuref("inspect worktree %s: %w", name, err)
 		}
+		repos := co.repos
 		if !opts.Force {
+			if len(co.orphaned) > 0 {
+				return nil, refusedf("worktree %s has orphaned checkouts (%s): no native repo in %s registers them as a worktree (the repo was deleted or cloned again), so mws cannot check them for unsaved work; nothing was removed; save anything you need from them in %s, then rerun with --force to delete them with the worktree", name, strings.Join(co.orphaned, ", "), ws.WorkingCopy, root)
+			}
 			if dirty := dirtyFolders(repos); len(dirty) > 0 {
 				return nil, refusedf("worktree %s has modified or untracked files in %s; nothing was removed; commit or stash them there, or rerun with --force to discard them", name, strings.Join(dirty, ", "))
 			}
-			changed, err := rootChanges(root, folderNames(repos))
+			changed, err := rootChanges(root, co.folders())
 			if err != nil {
 				return nil, failuref("inspect the root of worktree %s: %w", name, err)
 			}
@@ -330,7 +405,7 @@ func check(ctx context.Context, opts RemoveOptions) ([]target, error) {
 				return nil, refusedf("worktree %s holds work no other ref reaches (%s); nothing was removed; merge or push it, then run `mws wt rm %s`", name, strings.Join(unmerged, "; "), name)
 			}
 		}
-		targets = append(targets, target{name: name, root: root, repos: repos})
+		targets = append(targets, target{name: name, root: root, checkouts: co})
 	}
 	return targets, nil
 }
@@ -459,8 +534,9 @@ func unmergedReason(n int) string {
 	return fmt.Sprintf("%d commits not merged anywhere", n)
 }
 
-// removeOne removes the inner worktrees, settles their branches, then
-// removes the anchor and whatever mws-made files remain in the root.
+// removeOne removes the inner worktrees, settles their branches, deletes the
+// orphaned checkouts, then removes the anchor and whatever mws-made files
+// remain in the root.
 func removeOne(ctx context.Context, metaRoot string, policy config.WorktreePolicy, t target, opts RemoveOptions) (Removed, error) {
 	res := Removed{Name: t.name, Path: t.root, Branches: []BranchOutcome{}}
 	for _, ir := range t.repos {
@@ -478,6 +554,14 @@ func removeOne(ctx context.Context, metaRoot string, policy config.WorktreePolic
 		if err != nil {
 			return res, failuref("remove worktree %s: %s: %w", t.name, ir.folder, err)
 		}
+	}
+	// No repo registers an orphaned checkout, so there is no registration to
+	// drop and no branch to settle: only its directory is left.
+	for _, folder := range t.orphaned {
+		if err := os.RemoveAll(filepath.Join(t.root, folder)); err != nil {
+			return res, failuref("remove worktree %s: delete orphaned checkout %s: %w\nits native repo worktrees are already removed; fix the cause, then rerun `mws wt rm %s --force`", t.name, folder, err, t.name)
+		}
+		res.Orphaned = append(res.Orphaned, folder)
 	}
 	if err := git.RemoveWorktreeForce(ctx, metaRoot, t.root); err != nil {
 		return res, failuref("remove worktree %s: unregister its root from the meta repo: %w\nits native repo worktrees are already removed", t.name, err)

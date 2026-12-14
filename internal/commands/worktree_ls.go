@@ -23,6 +23,9 @@ func newWorktreeLsCmd(jsonOut *bool) *cobra.Command {
 worktree shows each native repo as folder:branch@sha, marked dirty when it has
 modified or untracked files and +N when N commits on its branch are reachable
 from no other ref; then the pids of processes running inside it and its age.
+A folder shown as folder:(orphaned) is an orphaned checkout: no native repo of
+the working copy registers it as a worktree, because that repo was deleted or
+cloned again. rm --force deletes it with the worktree.
 
 orphan: registered in the meta repo, directory gone (prune drops it).
 unmanaged: a directory in the worktrees dir without marker and registration,
@@ -98,6 +101,10 @@ func printWorktrees(w io.Writer, entries []worktree.Entry, all bool) error {
 func describeRepos(repos []worktree.RepoStatus) string {
 	parts := make([]string, 0, len(repos))
 	for _, r := range repos {
+		if r.Orphaned {
+			parts = append(parts, r.Folder+":(orphaned)")
+			continue
+		}
 		branch := r.Branch
 		if branch == "" {
 			branch = "(detached)"

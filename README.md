@@ -157,7 +157,7 @@ For parallel agents inside one working copy, `mws wt new <name>` creates a **wor
 | `mws worktree ls` | List worktrees with their branches, state and liveness; `--all` covers every working copy. |
 | `mws worktree path <name>` | Print the absolute path of a worktree. |
 | `mws worktree exec <name> -- <cmd>` | Run a command in a worktree's root and exit with its status. |
-| `mws worktree rm <name>...` | Remove worktrees, deleting their fully merged branches. Refuses to lose work; `--force` discards uncommitted files, unreachable detached commits and changed root files; `--keep-branch` keeps every branch; `--dry-run` previews. Runs the `[[worktrees.remove]]` commands first (`--no-remove-commands` skips them). |
+| `mws worktree rm <name>...` | Remove worktrees, deleting their fully merged branches. Refuses to lose work; `--force` discards uncommitted files, unreachable detached commits, changed root files and orphaned checkouts; `--keep-branch` keeps every branch; `--dry-run` previews. Runs the `[[worktrees.remove]]` commands first (`--no-remove-commands` skips them). |
 | `mws worktree prune` | Remove every clean, idle, fully merged worktree, running its `[[worktrees.remove]]` commands first (`--no-remove-commands` skips them); `--dry-run` previews. |
 | `mws shell-init [shell]` | Print, install or check the shell function that cds into a copy after `mws clone` or `mws restore`. `--install` adds it to the rc file; `--status` reports whether it is active. |
 | `mws version` | Print mws version, commit, and build date. |

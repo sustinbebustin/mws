@@ -27,6 +27,7 @@ type lsEntry struct {
 		Branch        string `json:"branch"`
 		SHA           string `json:"sha"`
 		Dirty         bool   `json:"dirty"`
+		Orphaned      bool   `json:"orphaned"`
 		UniqueCommits int    `json:"unique_commits"`
 	} `json:"repos"`
 	Dirty      bool       `json:"dirty"`
