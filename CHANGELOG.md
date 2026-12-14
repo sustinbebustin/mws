@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-14
+
 ### Fixed
 - A worktree can be listed and removed again after a native repo it was created from left the working copy, deleted by hand or deleted and cloned again. `mws wt ls`, `wt rm`, `wt rm --force`, `wt prune`, a repeated `wt new` and `mws rm <copy>` all used to fail on git's `not a git repository`, and no mws command could remove the worktree. The checkout left behind is now an orphaned checkout: `wt ls` shows it as `folder:(orphaned)` (`orphaned: true` under `--json`), `wt rm` refuses it (exit `3`) with the way out, because git cannot check it for unsaved work, and `wt rm --force` deletes it with the worktree, lists it under `orphaned`, and removes the other repos' worktrees and branches as usual. `wt prune` keeps such a worktree and says why.
 
@@ -175,7 +177,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tag-driven release pipeline: pushing a `v*` tag publishes darwin and linux binaries (amd64 and arm64) to GitHub Releases via goreleaser, with checksums and a conventional-commit-grouped changelog.
 - Homebrew tap: every release pushes a formula to `sustinbebustin/homebrew-mws`, enabling `brew install sustinbebustin/mws/mws`.
 
-[Unreleased]: https://github.com/sustinbebustin/mws/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/sustinbebustin/mws/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/sustinbebustin/mws/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/sustinbebustin/mws/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/sustinbebustin/mws/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/sustinbebustin/mws/compare/v0.8.1...v0.9.0
