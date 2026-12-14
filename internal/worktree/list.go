@@ -30,10 +30,14 @@ const (
 type RepoStatus struct {
 	Folder string `json:"folder"`
 	// Branch is "" when the checkout is detached.
-	Branch        string `json:"branch"`
-	SHA           string `json:"sha,omitempty"`
-	Dirty         bool   `json:"dirty"`
-	UniqueCommits int    `json:"unique_commits"`
+	Branch string `json:"branch"`
+	SHA    string `json:"sha,omitempty"`
+	Dirty  bool   `json:"dirty"`
+	// Orphaned marks an orphaned checkout: no native repo of the copy
+	// registers it as a worktree, so git reports nothing about it and the
+	// other fields are empty.
+	Orphaned      bool `json:"orphaned"`
+	UniqueCommits int  `json:"unique_commits"`
 }
 
 // Entry is one listed worktree. Repos, Live and Created are filled for
@@ -181,11 +185,11 @@ func (l lister) strayInner(ctx context.Context, copyPath, wtDir string) ([]Entry
 // inspect fills a managed entry with its repos, liveness and age.
 func (l lister) inspect(ctx context.Context, e *Entry) error {
 	e.State = Managed
-	repos, err := readInnerRepos(ctx, e.Copy, e.Path)
+	co, err := readCheckouts(ctx, e.Copy, e.Path)
 	if err != nil {
 		return err
 	}
-	for _, ir := range repos {
+	for _, ir := range co.repos {
 		rs := RepoStatus{Folder: ir.folder, Branch: ir.branch, Dirty: ir.dirty}
 		if rs.SHA, err = git.ResolveCommit(ctx, ir.dir, "HEAD"); err != nil {
 			return fmt.Errorf("%s: %w", ir.folder, err)
@@ -198,7 +202,11 @@ func (l lister) inspect(ctx context.Context, e *Entry) error {
 		e.Dirty = e.Dirty || ir.dirty
 		e.Repos = append(e.Repos, rs)
 	}
-	if e.RootFiles, err = rootChanges(e.Path, folderNames(repos)); err != nil {
+	for _, folder := range co.orphaned {
+		e.Repos = append(e.Repos, RepoStatus{Folder: folder, Orphaned: true})
+	}
+	sort.Slice(e.Repos, func(i, j int) bool { return e.Repos[i].Folder < e.Repos[j].Folder })
+	if e.RootFiles, err = rootChanges(e.Path, co.folders()); err != nil {
 		return fmt.Errorf("inspect the root: %w", err)
 	}
 	e.Dirty = e.Dirty || len(e.RootFiles) > 0

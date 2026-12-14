@@ -257,8 +257,8 @@ func locateManagedRoot(dir string) (*project.Workspace, *config.Config, string, 
 
 // reportKeptBranches says which branches a removal kept, and why.
 func reportKeptBranches(r Reporter, removed []worktree.Removed) {
-	for _, rm := range removed {
-		for _, b := range rm.Branches {
+	for i := range removed {
+		for _, b := range removed[i].Branches {
 			if !b.Deleted {
 				r.Info(fmt.Sprintf("kept %s:%s, %s", b.Folder, b.Branch, b.Reason))
 			}

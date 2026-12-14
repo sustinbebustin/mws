@@ -32,6 +32,10 @@ _Avoid_: extra repo, addon, side repo.
 A child of a **Working copy**, at `<copy>/<worktrees dir>/<name>/` (default `.wt`), created by `mws worktree`. Holds one `git worktree` per **Native repo** on branch `<prefix><name>` (default `wt/<name>`), shares the **Harness dir** by symlink, and gets copies of the working copy's per-copy state (root files, **Env staging** targets). Its root is a detached, sparse linked worktree of the **Meta workspace** repo, marked by `.mws-worktree.toml`. For short-lived parallel work inside one copy; a separate line of work is a **Peer working copy**.
 _Avoid_: clone, peer, sub-copy, branch (overloaded).
 
+**Orphaned checkout**:
+A folder in a **Worktree** that holds a `.git` entry but that no **Native repo** of the **Working copy** registers as a `git worktree`: the repo it was made from was deleted from the copy, or deleted and cloned again. Its branches and commits went with that repo and git reports nothing about its files, so `mws wt ls` marks it, and `mws wt rm` refuses it unless `--force`, which deletes it with the worktree.
+_Avoid_: orphan (a worktree registration whose directory is gone), stale repo, dangling worktree.
+
 **Peer working copies**:
 Multiple **Working copies** living side-by-side inside the same **Meta workspace**, all symlinking the same **Harness dir**. Created via `mws clone` for parallel work.
 _Avoid_: duplicates, branches (overloaded with git).

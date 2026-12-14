@@ -71,8 +71,13 @@ keeps every branch.
 rm first checks the work in every named worktree, and one refusal (exit 3)
 changes nothing: a directory that is not both marked and registered, a native
 repo with modified or untracked files or with commits on a detached HEAD that
-no branch reaches, and root files mws did not create or that changed since
-creation (--force discards all three).
+no branch reaches, root files mws did not create or that changed since
+creation, and an orphaned checkout (--force discards all four).
+
+An orphaned checkout is a folder in the worktree that no native repo of the
+working copy registers as a worktree, because that repo was deleted or cloned
+again. Git cannot check it for unsaved work, so rm names it and refuses;
+--force deletes it with the worktree and settles the other repos as usual.
 
 Then, one worktree at a time: the [[worktrees.remove]] commands run in its
 root (sh -c, the working copy's exports, output on stderr), rm refuses (exit
@@ -99,7 +104,7 @@ processes.`,
 			return runWorktreeRm(cmd.Context(), newOutput(cmd, *jsonOut), args, f)
 		},
 	}
-	cmd.Flags().BoolVar(&f.force, "force", false, "discard modified and untracked files and unreachable detached commits in the native repos, and changed files at the root; remove even when a [[worktrees.remove]] command fails")
+	cmd.Flags().BoolVar(&f.force, "force", false, "discard modified and untracked files and unreachable detached commits in the native repos, changed files at the root, and orphaned checkouts; remove even when a [[worktrees.remove]] command fails")
 	cmd.Flags().BoolVar(&f.keepBranch, "keep-branch", false, "keep every branch, merged or not")
 	cmd.Flags().BoolVar(&f.dryRun, "dry-run", false, "run the checks and list what would be run and removed; change nothing")
 	cmd.Flags().BoolVar(&f.noRemoveCommands, noRemoveCommandsFlag, false, "skip [[worktrees.remove]]")
@@ -193,7 +198,8 @@ func wouldRemoveLines(cmds []string, root string) []string {
 
 // printRemoved writes one line per removed worktree and one per kept branch.
 func printRemoved(w io.Writer, removed []worktree.Removed) error {
-	for _, r := range removed {
+	for i := range removed {
+		r := &removed[i]
 		if _, err := fmt.Fprintf(w, "removed %s\n", r.Path); err != nil {
 			return err
 		}

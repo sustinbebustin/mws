@@ -90,7 +90,8 @@ func printPruneDryRun(w io.Writer, r Reporter, res worktree.PruneResult) error {
 	for _, p := range res.Dropped {
 		lines = append(lines, "would drop registration of "+p)
 	}
-	for _, rm := range res.Removed {
+	for i := range res.Removed {
+		rm := &res.Removed[i]
 		lines = append(lines, wouldRemoveLines(rm.Commands, rm.Path)...)
 	}
 	for _, k := range res.Kept {
@@ -114,7 +115,8 @@ func printPrune(w io.Writer, res worktree.PruneResult) error {
 	for _, p := range res.Dropped {
 		lines = append(lines, fmt.Sprintf("drop registration of %s (directory gone)", p))
 	}
-	for _, r := range res.Removed {
+	for i := range res.Removed {
+		r := &res.Removed[i]
 		lines = append(lines, "remove "+r.Path)
 		for _, b := range r.Branches {
 			if !b.Deleted {

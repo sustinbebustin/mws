@@ -86,7 +86,7 @@ func New(ctx context.Context, r Reporter, opts NewOptions) (Result, error) {
 	res := Result{Name: opts.Name, Path: target, Copy: copyPath, Branch: branch}
 
 	if _, err := os.Lstat(target); err == nil {
-		return reuse(ctx, ws.MetaRoot, res)
+		return reuse(ctx, r, ws.MetaRoot, res)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return Result{}, failuref("inspect %s: %w", target, err)
 	}
@@ -113,8 +113,9 @@ func New(ctx context.Context, r Reporter, opts NewOptions) (Result, error) {
 }
 
 // reuse returns the existing worktree at res.Path when mws manages it, and
-// refuses to touch anything else found there.
-func reuse(ctx context.Context, metaRoot string, res Result) (Result, error) {
+// refuses to touch anything else found there. An orphaned checkout is left
+// out of the result with a warning, since git does not work in it.
+func reuse(ctx context.Context, r Reporter, metaRoot string, res Result) (Result, error) {
 	managed, err := IsManaged(ctx, metaRoot, res.Path)
 	if err != nil {
 		return Result{}, failuref("check worktree %s: %w", res.Path, err)
@@ -128,8 +129,17 @@ func reuse(ctx context.Context, metaRoot string, res Result) (Result, error) {
 	}
 	res.Reused = true
 	res.Repos = make([]RepoResult, 0, len(repos))
-	for i, folder := range repos {
+	for _, folder := range repos {
 		dir := filepath.Join(res.Path, folder)
+		src := filepath.Join(res.Copy, folder)
+		registered, err := registers(ctx, src, dir)
+		if err != nil {
+			return Result{}, failuref("%s: list worktrees of %s: %w", folder, src, err)
+		}
+		if !registered {
+			r.Warn(fmt.Sprintf("worktree %s: orphaned checkout %s, which no native repo in %s registers as a worktree, so git does not work there; `mws wt rm %s --force` deletes it with the worktree", res.Name, folder, res.Copy, res.Name))
+			continue
+		}
 		br, err := git.CurrentBranch(ctx, dir)
 		if err != nil {
 			return Result{}, failuref("read branch of %s: %w", dir, err)
@@ -137,7 +147,7 @@ func reuse(ctx context.Context, metaRoot string, res Result) (Result, error) {
 		if br == "HEAD" {
 			br = ""
 		}
-		if i == 0 {
+		if len(res.Repos) == 0 {
 			res.Branch = br
 		} else if br != res.Branch {
 			res.Branch = ""
