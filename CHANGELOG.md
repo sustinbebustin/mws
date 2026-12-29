@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Creating several worktrees at once in one meta workspace no longer fails some of them with git's `could not lock config file <meta>/.git/config: File exists`, which several Claude Code agents launched together with `isolation: "worktree"` ran into. `mws wt new` and `mws wt hook create` now take turns anchoring the worktree root to the meta repo, under the same meta-root lock that guards Port slot claims, and a create no longer rewrites the meta repo's git config when it already holds the setting. Everything else in a create still runs in parallel.
+
 ## [0.10.1] - 2026-12-14
 
 ### Fixed
