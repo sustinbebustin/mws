@@ -32,7 +32,7 @@ func claimLocked(meta string, copies []string, copyDir string) (int, error) {
 	return slot, WriteLease(copyDir, Exports{Slot: slot, Vars: []Var{{"MWS_SLOT", strconv.Itoa(slot)}}})
 }
 
-func TestLockMetaSerialisesConcurrentAllocations(t *testing.T) {
+func TestConcurrentClaimsUnderTheMetaLockGetDistinctSlots(t *testing.T) {
 	meta := t.TempDir()
 	copies := []string{filepath.Join(meta, "a"), filepath.Join(meta, "b")}
 	for _, c := range copies {

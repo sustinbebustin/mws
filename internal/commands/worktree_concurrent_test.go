@@ -1,54 +1,15 @@
 package commands
 
 import (
-	"bytes"
-	"context"
-	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sustinbebustin/mws/internal/project"
 )
-
-// runMWSProcess runs `mws <args>` from cwd as a child process. Unlike runMWS
-// it does not change this process's working directory, so several can run at
-// once.
-func runMWSProcess(t *testing.T, cwd string, args ...string) mwsResult {
-	t.Helper()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	// A run that waits on a lock nobody releases fails the test instead of
-	// hanging it until the suite times out.
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, self, args...)
-	cmd.Dir = cwd
-	cmd.Env = append(os.Environ(), cliEnv+"=1")
-	var out, errb bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &errb
-	res := mwsResult{}
-	if err := cmd.Run(); err != nil {
-		exit := &exec.ExitError{}
-		ok := errors.As(err, &exit)
-		if !ok {
-			t.Errorf("run mws %v in %s: %v", args, cwd, err)
-			return res
-		}
-		res.code = exit.ExitCode()
-	}
-	res.stdout, res.stderr = out.String(), errb.String()
-	return res
-}
 
 // newConcurrently runs one `mws wt new <name> --no-setup` per name, all at
 // once from the copy root, and returns the results in the order of names.
@@ -61,14 +22,6 @@ func newConcurrently(t *testing.T, f wtFixture, names []string) []mwsResult {
 	}
 	wg.Wait()
 	return results
-}
-
-// registersWorktree reports whether the git repository at repoDir lists path
-// as one of its worktrees.
-func registersWorktree(t *testing.T, repoDir, path string) bool {
-	t.Helper()
-	lines := strings.Split(gitT(t, repoDir, "worktree", "list", "--porcelain"), "\n")
-	return slices.Contains(lines, "worktree "+path)
 }
 
 // assertManagedWorktree checks that name is a complete worktree: marked,

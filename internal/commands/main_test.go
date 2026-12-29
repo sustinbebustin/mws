@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
+	"time"
 )
 
 // cliEnv makes the test binary act as the mws CLI, so a test can run mws as
@@ -62,6 +64,39 @@ func runMWSIn(t *testing.T, cwd, stdin string, args ...string) mwsResult {
 		PrintError(&errb, err)
 	}
 	return mwsResult{stdout: out.String(), stderr: errb.String(), code: ExitCode(err)}
+}
+
+// runMWSProcess runs `mws <args>` from cwd as a child process. Unlike runMWS
+// it does not change this process's working directory, so several can run at
+// once, and it is safe to call from a goroutine: a run that cannot start or
+// that outlives the timeout marks the test failed and comes back with code -1.
+func runMWSProcess(t *testing.T, cwd string, args ...string) mwsResult {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Errorf("locate the test binary to run mws %v: %v", args, err)
+		return mwsResult{code: -1}
+	}
+	// A run that waits on a lock nobody releases fails the test instead of
+	// hanging it until the suite times out.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, self, args...)
+	cmd.Dir = cwd
+	cmd.Env = append(os.Environ(), cliEnv+"=1")
+	var out, errb bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errb
+	res := mwsResult{}
+	if err := cmd.Run(); err != nil {
+		res.code = cmd.ProcessState.ExitCode()
+		// ExitCode is -1 for a process that never started or was killed.
+		if res.code == -1 {
+			t.Errorf("run mws %v in %s: %v", args, cwd, err)
+		}
+	}
+	res.stdout, res.stderr = out.String(), errb.String()
+	return res
 }
 
 // withCwd temporarily changes the working directory for the duration of fn.

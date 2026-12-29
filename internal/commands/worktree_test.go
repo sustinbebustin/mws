@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -116,6 +117,14 @@ func gitT(t *testing.T, dir string, args ...string) string {
 		t.Fatalf("git %v in %s: %v\n%s", args, dir, err, stderr.String())
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// registersWorktree reports whether the git repository at repoDir lists path
+// as one of its worktrees.
+func registersWorktree(t *testing.T, repoDir, path string) bool {
+	t.Helper()
+	lines := strings.Split(gitT(t, repoDir, "worktree", "list", "--porcelain"), "\n")
+	return slices.Contains(lines, "worktree "+path)
 }
 
 // runWt executes `mws wt <args>` from cwd through runMWS.
