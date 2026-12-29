@@ -335,14 +335,15 @@ func (b *builder) build(ctx context.Context, r Reporter, opts NewOptions, plan [
 	return repos, nil
 }
 
-// anchor makes b.target a detached, sparse linked worktree of the meta repo.
-// These are the only steps of a create that write to the meta repo, whose
-// config git locks without waiting, so they run under the meta lock:
-// concurrent creates queue here and run the rest in parallel.
+// anchor makes b.target a detached, sparse linked worktree of the meta
+// workspace repo. Apart from a rollback, these are the only steps of a create
+// that write to that repo, whose config git locks without waiting, so they
+// run under the meta lock: concurrent creates queue here and run the rest in
+// parallel.
 func (b *builder) anchor(ctx context.Context) error {
 	unlock, err := project.LockMeta(b.meta)
 	if err != nil {
-		return failuref("anchor %s to the meta repo: %w", b.target, err)
+		return failuref("anchor %s to the meta workspace repo: %w", b.target, err)
 	}
 	defer unlock()
 

@@ -8,10 +8,10 @@ import (
 )
 
 // LockMeta takes an exclusive flock on the meta root directory, blocking
-// until it is free, so concurrent mws runs serialise their writes to state
-// the whole meta workspace shares without a lock file: the read-decide-write
-// of a Port slot allocation (ADR-0015) and the anchoring of a worktree root
-// to the meta repo (ADR-0011). unlock releases it; closing the descriptor
+// until it is free. Without a lock file, it serialises across mws runs the
+// read-decide-write of a Port slot allocation (ADR-0015) and the anchoring of
+// a worktree root to the meta workspace repo (ADR-0011); other writes to the
+// meta workspace do not take it. unlock releases it; closing the descriptor
 // drops the lock, and a read-only directory descriptor has nothing to flush,
 // so unlock reports no error. The kernel also drops the lock if the process
 // dies while holding it.
