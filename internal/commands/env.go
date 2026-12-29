@@ -309,7 +309,7 @@ func (c workingCopy) exports() (ports.Exports, error) {
 // [ports] or [vars] edit stops exporting the old values. It returns the copy's
 // export set; a copy on the default ports has no lease and is left alone.
 func (c workingCopy) refreshLease() (ports.Exports, error) {
-	unlock, err := ports.LockMeta(c.metaRoot)
+	unlock, err := project.LockMeta(c.metaRoot)
 	if err != nil {
 		return ports.Exports{}, err
 	}

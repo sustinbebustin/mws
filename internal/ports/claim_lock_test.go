@@ -6,12 +6,14 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sustinbebustin/mws/internal/project"
 )
 
 // claimLocked is a command's read-decide-write: lock the meta root, read the
 // live copies' leases, pick a slot, write the lease.
 func claimLocked(meta string, copies []string, copyDir string) (int, error) {
-	unlock, err := LockMeta(meta)
+	unlock, err := project.LockMeta(meta)
 	if err != nil {
 		return 0, err
 	}
@@ -30,7 +32,7 @@ func claimLocked(meta string, copies []string, copyDir string) (int, error) {
 	return slot, WriteLease(copyDir, Exports{Slot: slot, Vars: []Var{{"MWS_SLOT", strconv.Itoa(slot)}}})
 }
 
-func TestLockMetaSerialisesConcurrentAllocations(t *testing.T) {
+func TestConcurrentClaimsUnderTheMetaLockGetDistinctSlots(t *testing.T) {
 	meta := t.TempDir()
 	copies := []string{filepath.Join(meta, "a"), filepath.Join(meta, "b")}
 	for _, c := range copies {

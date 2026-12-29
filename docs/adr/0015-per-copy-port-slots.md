@@ -263,8 +263,9 @@ Each of those becomes a line of `.mws.toml` or a line in a staged source.
   dot-prefixed, mws-generated, with a header saying so. The direnv and
   justfile lines that read it are the project's harness policy.
 - **A workspace without `[ports]`, `[vars]` or `[[renders]]` is unchanged**:
-  no lease, no lock, no substitution. `mws rm` and `mws restore` do nothing
-  new.
+  no lease, no substitution, and no lock taken for ports (worktree creation
+  takes the meta-root lock on its own account, ADR-0011). `mws rm` and
+  `mws restore` do nothing new.
 - **`mws ls` gains a ports column** (`default` or `slot N`), `mws clone`
   ends with a `[WARN]` that the new copy shares the default ports when
   `[ports]` is configured and `--ports` was not given, and `mws rm --dry-run`
