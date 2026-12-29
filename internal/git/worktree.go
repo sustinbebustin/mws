@@ -56,9 +56,20 @@ func SparseCheckoutOnly(ctx context.Context, dir string, patterns ...string) err
 // ExpectFilesOutsideSparse tells git, for the repo that dir belongs to, that
 // files present at paths outside a sparse checkout's patterns are expected.
 // Without it git drops the skip-worktree bit from any such path it finds on
-// disk and then reports the file as modified.
+// disk and then reports the file as modified. A repo that already has the
+// setting is left alone: every write replaces the repo's config file, and git
+// fails instead of waiting when another process is replacing it.
 func ExpectFilesOutsideSparse(ctx context.Context, dir string) error {
-	return run(ctx, dir, "config", "sparse.expectFilesOutsideOfPatterns", "true")
+	const key = "sparse.expectFilesOutsideOfPatterns"
+	// Exit 1 is git's answer for a key the repo's config does not hold.
+	out, ok, err := captureAnswer(ctx, dir, 1, "config", "--local", "--type=bool", "--get", key)
+	if err != nil {
+		return err
+	}
+	if ok && strings.TrimSpace(out) == "true" {
+		return nil
+	}
+	return run(ctx, dir, "config", "--local", key, "true")
 }
 
 // AddWorktree checks out an existing branch at path as a linked worktree of repoDir.

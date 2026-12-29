@@ -204,7 +204,7 @@ Design rationale: [ADR-0011](./adr/0011-worktrees-are-children-of-a-working-copy
 
 ### `[ports]`
 
-Declares the named ports of the workspace. A **Working copy** starts on the default ports (slot 0), where each port is its `base`. Holding a **Port slot** `k >= 1`, it owns `base + k * stride` for every port, recorded in its **Port lease**, `<copy>/.mws-ports.env`. Omit the table and the workspace has no port slots: no lease, no lock, nothing changes.
+Declares the named ports of the workspace. A **Working copy** starts on the default ports (slot 0), where each port is its `base`. Holding a **Port slot** `k >= 1`, it owns `base + k * stride` for every port, recorded in its **Port lease**, `<copy>/.mws-ports.env`. Omit the table and the workspace has no port slots: no lease, nothing changes.
 
 | Key      | Type            | Required | Notes |
 |----------|-----------------|----------|-------|

@@ -275,19 +275,8 @@ func (b *builder) build(ctx context.Context, r Reporter, opts NewOptions, plan [
 	}
 	b.onRollback(func(context.Context) error { return os.RemoveAll(b.target) })
 
-	if err := git.AddDetachedNoCheckout(ctx, b.meta, b.target); err != nil {
-		return nil, failuref("anchor %s to the meta repo at %s (it must be a git repository with at least one commit): %w", b.target, b.meta, err)
-	}
-	b.onRollback(func(ctx context.Context) error {
-		return git.RemoveWorktreeForce(ctx, b.meta, b.target)
-	})
-	if err := git.SparseCheckoutOnly(ctx, b.target, "/.gitignore"); err != nil {
-		return nil, failuref("sparse-checkout the anchor at %s: %w", b.target, err)
-	}
-	// The harness links land on paths the meta repo also tracks (its own
-	// CLAUDE.md, ADR-0014); keep git from reporting them as changes.
-	if err := git.ExpectFilesOutsideSparse(ctx, b.target); err != nil {
-		return nil, failuref("configure the meta repo at %s for the sparse anchor: %w", b.meta, err)
+	if err := b.anchor(ctx); err != nil {
+		return nil, err
 	}
 	r.OK("Anchored root to the meta repo (detached, sparse)")
 
@@ -344,6 +333,34 @@ func (b *builder) build(ctx context.Context, r Reporter, opts NewOptions, plan [
 		return nil, failuref("write marker: %w", err)
 	}
 	return repos, nil
+}
+
+// anchor makes b.target a detached, sparse linked worktree of the meta repo.
+// These are the only steps of a create that write to the meta repo, whose
+// config git locks without waiting, so they run under the meta lock:
+// concurrent creates queue here and run the rest in parallel.
+func (b *builder) anchor(ctx context.Context) error {
+	unlock, err := project.LockMeta(b.meta)
+	if err != nil {
+		return failuref("anchor %s to the meta repo: %w", b.target, err)
+	}
+	defer unlock()
+
+	if err := git.AddDetachedNoCheckout(ctx, b.meta, b.target); err != nil {
+		return failuref("anchor %s to the meta repo at %s (it must be a git repository with at least one commit): %w", b.target, b.meta, err)
+	}
+	b.onRollback(func(ctx context.Context) error {
+		return git.RemoveWorktreeForce(ctx, b.meta, b.target)
+	})
+	if err := git.SparseCheckoutOnly(ctx, b.target, "/.gitignore"); err != nil {
+		return failuref("sparse-checkout the anchor at %s: %w", b.target, err)
+	}
+	// The harness links land on paths the meta repo also tracks (its own
+	// CLAUDE.md, ADR-0014); keep git from reporting them as changes.
+	if err := git.ExpectFilesOutsideSparse(ctx, b.target); err != nil {
+		return failuref("configure the meta repo at %s for the sparse anchor: %w", b.meta, err)
+	}
+	return nil
 }
 
 func shortID(id string) string {
