@@ -38,3 +38,11 @@ The same toolchain steps (`pnpm install`, `go build`, codegen, ...) are run by h
 - A non-zero exit from `mws clone` after a setup failure is intentional: the working copy was created and linked, but readiness was not achieved. The user can read the streamed output, fix the issue, and re-run the failing command manually.
 - The schema is an array of tables (`[[repos.setup]]`) so commands have an ordered, easily-extended shape. Adding fields (timeout, env, shell override, name) later is non-breaking.
 - The CLI source stays domain-free: setup commands are user-authored strings, never project-specific Go code paths.
+
+## Update 2026-12-29
+
+Per-repo setup commands now run concurrently across repos, at most four repos at a time. Within a repo they stay sequential and stop at the first failure, and a failure in one repo still does not block the others. Root `[[setup]]` (and `[[worktrees.setup]]`) commands run after every repo has finished, in order.
+
+Output still streams live, so a long command never looks hung. When several repos run, each line is prefixed with its repo's folder because lines from different repos interleave, and a command then writes to a pipe and not to the terminal. A repo that runs alone, and the root commands, write straight to the terminal as before.
+
+`mws clone` and `mws include` ask their setup question before they create anything, not after cloning. See [ADR-0018](./0018-peer-seeding.md) for the measurements behind both changes.

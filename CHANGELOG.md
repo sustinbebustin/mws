@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Speed up `mws clone` and `mws include` in a meta workspace that already has a working copy: a new native repo reuses the git objects the same repo in the other copies holds and downloads only the rest. Its branches and commits still come from the configured URL alone, so it holds nothing a peer has not pushed and does not depend on the peer afterwards. If reusing a peer's objects fails, mws warns and clones from the remote alone.
+- Clone the repos of one `mws clone` at once, at most four at a time. Each prints one `cloned` line, and git's own output shows only for a repo that fails; a single repo still shows git's progress.
+- Run the `[[repos.setup]]` commands of different repos side by side, at most four repos at a time, in `mws clone` and `mws wt new`. Each repo's commands keep their order and stop at its first failure, and root `[[setup]]` and `[[worktrees.setup]]` still run after every repo. With several repos, each output line starts with `<folder> | ` and the commands print without colours or progress bars. A command that relied on another repo's setup having finished belongs under root `[[setup]]`.
+- Ask whether to run setup commands before `mws clone` or `mws include` creates anything, not after cloning, so a run needs no attention after its prompts.
+
 ## [0.10.2] - 2026-12-29
 
 ### Fixed

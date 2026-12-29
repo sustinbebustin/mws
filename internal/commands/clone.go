@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/huh"
@@ -93,18 +94,22 @@ configured URL into the new working copy, fans the harness symlinks out from
 working copy.
 
 Native repos are checked out on each repo's default branch -- a deliberate
-fresh-start semantic.
+fresh-start semantic. A clone takes the git objects it can from the same repo
+in the other working copies and downloads only the rest; its branches and
+commits come from the configured URL alone, so it holds nothing a peer has
+not pushed. Several repos are cloned side by side.
 
 When [[optional_repos]] are registered, clone offers them in a multiselect
 prompt (default none). --with <folder> (repeatable) includes specific ones and
 --no-optional includes none, both without prompting.
 
 After clone and env-copy succeed, any [[repos.setup]] commands run inside
-each cloned repo via sh -c, then the root [[setup]] commands at the copy
-root. By default a single confirmation prompt summarises all configured
-commands. Use --setup to run without prompting or --no-setup to skip
-entirely. Without a terminal, every choice above must come from a flag; clone
-fails before creating anything otherwise.
+each cloned repo via sh -c, repos side by side with each output line marked
+by its repo, then the root [[setup]] commands at the copy root. By default a
+single confirmation prompt summarises all configured commands, asked before
+anything is created. Use --setup to run without prompting or --no-setup to
+skip entirely. Without a terminal, every choice above must come from a flag;
+clone fails before creating anything otherwise.
 
 --ports claims the lowest free Port slot for the copy after its repos are
 cloned, as ` + "`mws ports claim`" + ` does, so its env files are rendered and its
@@ -252,8 +257,12 @@ func cloneCopy(ctx context.Context, r Reporter, ws *project.Workspace, cfg *conf
 	if err := requireSetupChoice(req.setup, items, "mws clone "+name); err != nil {
 		return cloneResult{}, err
 	}
+	setup, err := settleSetupChoice(req.setup, items)
+	if err != nil {
+		return cloneResult{}, err
+	}
 
-	failed, err := populateCopy(ctx, r, ws.MetaRoot, target, missing)
+	failed, err := populateCopy(ctx, r, ws, target, missing)
 	if err != nil {
 		return cloneResult{}, err
 	}
@@ -277,14 +286,14 @@ func cloneCopy(ctx context.Context, r Reporter, ws *project.Workspace, cfg *conf
 		return cloneResult{}, fmt.Errorf("clone completed but claimed no Port slot: %w; the copy is in place on the default ports and no setup command ran. Claim one with `mws ports claim %s`, then run the setup commands by hand",
 			claimErr, name)
 	}
-	setup, err := cloneSetup(ctx, r, wc, req.setup, items)
+	outcome, err := cloneSetup(ctx, r, wc, setup, items)
 	if err != nil {
 		return cloneResult{}, err
 	}
 
 	r.OK(fmt.Sprintf("Working copy ready at %s", target))
 	warnDefaultPorts(r, cfg, target)
-	return cloneResult{Copy: name, Path: target, Repos: folders(missing), Setup: setup, Ports: portsLabel(r, target)}, nil
+	return cloneResult{Copy: name, Path: target, Repos: folders(missing), Setup: outcome, Ports: portsLabel(r, target)}, nil
 }
 
 // cloneName is the validated name of the copy to clone: name, or when it is
@@ -340,31 +349,29 @@ func cloneRepos(cfg *config.Config, target string, existing bool, optional optio
 	return slices.Concat(cfg.Repos, selected), nil
 }
 
-// populateCopy creates the copy at target, links the harness into it and
-// clones each of missing. A repo that fails to clone is reported on r and
+// populateCopy creates the copy at target in ws, links the harness into it
+// and clones each of missing. A repo that fails to clone is reported on r and
 // named in failed; the rest are still cloned.
-func populateCopy(ctx context.Context, r Reporter, metaRoot, target string, missing []config.Repo) (failed []string, err error) {
+func populateCopy(ctx context.Context, r Reporter, ws *project.Workspace, target string, missing []config.Repo) (failed []string, err error) {
 	if err := os.MkdirAll(target, 0o755); err != nil {
 		return nil, err
 	}
-	linked, err := project.LinkHarnessIntoWorkingCopy(metaRoot, target)
+	linked, err := project.LinkHarnessIntoWorkingCopy(ws.MetaRoot, target)
 	if err != nil {
 		return nil, err
 	}
 	for _, n := range linked {
 		r.OK(fmt.Sprintf("Linked %s/%s", filepath.Base(target), n))
 	}
-	for _, repo := range missing {
-		if err := cloneNative(ctx, r, repo, target); err != nil {
-			r.Fail(fmt.Sprintf("%s: %v", repo.Folder, err))
-			failed = append(failed, repo.Folder)
-		}
+	for _, f := range newCloner(r, ws, target).cloneAll(ctx, r, missing) {
+		r.Fail(fmt.Sprintf("%s: %v", f.folder, f.err))
+		failed = append(failed, f.folder)
 	}
 	return failed, nil
 }
 
-// cloneSetup runs the setup items of a clone into the copy c, when choice (or
-// the prompt) says so, and says what became of them.
+// cloneSetup runs the setup items of a clone into the copy c, when the
+// settled choice says so, and says what became of them.
 func cloneSetup(ctx context.Context, r Reporter, c workingCopy, choice setupChoice, items []setupItem) (setupOutcome, error) {
 	if len(items) == 0 {
 		return setupNone, nil
@@ -377,7 +384,7 @@ func cloneSetup(ctx context.Context, r Reporter, c workingCopy, choice setupChoi
 	if err != nil {
 		return "", fmt.Errorf("clone completed but no setup command ran: %w", err)
 	}
-	if failed := runSetup(ctx, r, c.path, exports, items, os.Stderr, os.Stderr); len(failed) > 0 {
+	if failed := runSetup(ctx, r, c.path, exports, items, os.Stderr); len(failed) > 0 {
 		return "", fmt.Errorf("clone completed but %d setup command(s) failed:\n  %s\nthe working copy is kept; fix the cause, then run the failed command(s) by hand",
 			len(failed), strings.Join(failed, "\n  "))
 	}
@@ -517,22 +524,97 @@ func listOptionalFolders(cfg *config.Config) string {
 	return strings.Join(folders, ", ")
 }
 
-// cloneNative populates target/<folder> with a fresh `git clone <url>` of the
-// repo and then checks out its default branch. The URL is required: cloning
-// from a sibling working copy is intentionally not supported, so the new copy
-// never inherits divergent `.git/` state from a donor.
-func cloneNative(ctx context.Context, r Reporter, repo config.Repo, target string) error {
-	dst := filepath.Join(target, repo.Folder)
-	if _, err := os.Stat(dst); err == nil {
-		r.Info(fmt.Sprintf("%s: already present, skipping", repo.Folder))
+// cloner clones native repos into the working copy at target, seeding each
+// from the same folder of the meta workspace's other copies (Peer seeding,
+// ADR-0018).
+type cloner struct {
+	target string
+	copies []string // every working copy of the meta workspace
+}
+
+// newCloner is the cloner for the copy at target in ws. When the copies of ws
+// cannot be listed it warns on r and seeds from none.
+func newCloner(r Reporter, ws *project.Workspace, target string) cloner {
+	copies, err := ws.EnumerateCopies()
+	if err != nil {
+		r.Warn(fmt.Sprintf("could not list the working copies to seed clones from (%v); cloning from the remote alone", err))
+	}
+	return cloner{target: target, copies: copies}
+}
+
+// seeds lists the repos in folder that the copies hold. The copy being
+// cloned into has none there yet, so it never seeds itself.
+func (c cloner) seeds(folder string) []string {
+	var out []string
+	for _, cp := range c.copies {
+		repo := filepath.Join(cp, folder)
+		if _, err := os.Stat(filepath.Join(repo, ".git")); err == nil {
+			out = append(out, repo)
+		}
+	}
+	return out
+}
+
+// cloneFailure is a native repo that could not be cloned, and why.
+type cloneFailure struct {
+	folder string
+	err    error
+}
+
+// cloneAll clones repos into the copy side by side, at most
+// maxConcurrentRepos at a time, and returns those that failed in the order of
+// repos. A repo cloned alone shows git's progress. Several would interleave
+// it, so each prints a line when it is done and git's output only when it
+// fails.
+func (c cloner) cloneAll(ctx context.Context, r Reporter, repos []config.Repo) []cloneFailure {
+	if len(repos) == 0 {
 		return nil
+	}
+	r.Heading(fmt.Sprintf("Cloning %s ...", strings.Join(folders(repos), ", ")))
+	errs := make([]error, len(repos))
+	if len(repos) == 1 {
+		errs[0] = c.clone(ctx, r, repos[0], true)
+	} else {
+		shared := lockedReporter{mu: &sync.Mutex{}, r: r}
+		forEachLimited(maxConcurrentRepos, repos, func(i int, repo config.Repo) {
+			errs[i] = c.clone(ctx, shared, repo, false)
+		})
+	}
+	var failed []cloneFailure
+	for i, err := range errs {
+		if err != nil {
+			failed = append(failed, cloneFailure{folder: repos[i].Folder, err: err})
+		}
+	}
+	return failed
+}
+
+// clone populates target/<folder> with a clone of the repo on its default
+// branch, seeded from its peers. Refs come from the repo's URL alone, which
+// is therefore required. When the seeded clone fails, clone removes what it
+// left and clones from the remote alone. live shows git's progress.
+func (c cloner) clone(ctx context.Context, r Reporter, repo config.Repo, live bool) error {
+	dst := filepath.Join(c.target, repo.Folder)
+	if _, err := os.Stat(dst); err == nil {
+		return fmt.Errorf("%s appeared while this run was starting; it was left as it is, and nothing was cloned into it", dst)
 	}
 	if repo.URL == "" {
 		return fmt.Errorf("no remote URL configured in .mws.toml")
 	}
-	r.Heading(fmt.Sprintf("Cloning %s ...", repo.Folder))
 	start := time.Now()
-	if err := git.Clone(ctx, repo.URL, dst); err != nil {
+	seeds := c.seeds(repo.Folder)
+	err := git.CloneSeeded(ctx, repo.URL, dst, seeds, live)
+	if err != nil && len(seeds) > 0 {
+		if rmErr := os.RemoveAll(dst); rmErr != nil {
+			return fmt.Errorf("%w; the partial clone at %s could not be removed (%w): remove it by hand, then rerun", err, dst, rmErr)
+		}
+		if ctx.Err() != nil {
+			return err
+		}
+		r.Warn(fmt.Sprintf("%s: could not seed the clone from peer copies, cloning from the remote alone: %v", repo.Folder, err))
+		err = git.CloneSeeded(ctx, repo.URL, dst, nil, live)
+	}
+	if err != nil {
 		return err
 	}
 	r.Done(fmt.Sprintf("%s: cloned", repo.Folder), time.Since(start))
@@ -555,6 +637,21 @@ func checkoutDefault(ctx context.Context, r Reporter, repoDir string) error {
 	}
 	r.OK(fmt.Sprintf("%s: checked out default branch %s", filepath.Base(repoDir), br))
 	return nil
+}
+
+// settleSetupChoice answers the setup question now when choice leaves it
+// open, and returns the answer as --setup or --no-setup would have given it.
+// clone and include call it before they create anything, so a run needs no
+// attention after its prompts and a cancelled prompt leaves nothing behind.
+func settleSetupChoice(choice setupChoice, items []setupItem) (setupChoice, error) {
+	run, err := confirmSetup(choice, items)
+	if err != nil {
+		return choice, err
+	}
+	if run {
+		return setupForceRun, nil
+	}
+	return setupSkip, nil
 }
 
 // confirmSetup decides whether [[repos.setup]] commands run. With explicit
@@ -644,37 +741,113 @@ func shellCommand(ctx context.Context, dir, line string, exports ports.Exports) 
 	return cmd
 }
 
-// runSetup executes items in order against target/<folder>, with the working
-// copy's export set added to the environment. Commands inside a single repo
-// run sequentially and stop at the first non-zero exit; failures in one repo
-// do not block other repos. Returns "<folder>: <cmd>" strings for each
-// failure -- nil if everything passed. stdout/stderr are injected so
-// production can stream live to the terminal and tests can discard.
-func runSetup(ctx context.Context, r Reporter, target string, exports ports.Exports, items []setupItem, stdout, stderr io.Writer) []string {
-	var failed []string
-	var skipFolder, lastHeading string
+// copyRootFolder is the Folder of the setup commands that run at the root of
+// a working copy or worktree, after its repos' own.
+const copyRootFolder = "."
+
+// setupGroup is the setup commands of one folder, in the order they run.
+type setupGroup struct {
+	Folder string
+	Cmds   []string
+}
+
+// groupSetup gathers items by folder, keeping the order in which the folders
+// and each folder's commands appear.
+func groupSetup(items []setupItem) []setupGroup {
+	var groups []setupGroup
+	index := map[string]int{}
 	for _, it := range items {
-		if it.Folder == skipFolder {
-			continue
+		i, ok := index[it.Folder]
+		if !ok {
+			i = len(groups)
+			index[it.Folder] = i
+			groups = append(groups, setupGroup{Folder: it.Folder})
 		}
-		if it.Folder != lastHeading {
-			r.Heading(fmt.Sprintf("Setup: %s ...", it.Folder))
-			lastHeading = it.Folder
+		groups[i].Cmds = append(groups[i].Cmds, it.Cmd)
+	}
+	return groups
+}
+
+// runSetup executes items against target/<folder>, with the working copy's
+// export set added to the environment. The repos' commands run first, repos
+// side by side; the copyRootFolder commands follow once every repo is done.
+// The commands of one folder run in order and stop at the first non-zero
+// exit; a failure in one folder does not stop the others. Returns
+// "<folder>: <cmd>" for each failure, in the order of items -- nil if
+// everything passed. Command output goes to out, injected so production can
+// stream live to the terminal and tests can capture it.
+func runSetup(ctx context.Context, r Reporter, target string, exports ports.Exports, items []setupItem, out io.Writer) []string {
+	var repos, root []setupGroup
+	for _, g := range groupSetup(items) {
+		if g.Folder == copyRootFolder {
+			root = append(root, g)
+		} else {
+			repos = append(repos, g)
 		}
-		r.Info(fmt.Sprintf("$ %s", it.Cmd))
+	}
+	failed := runSetupGroups(ctx, r, target, exports, repos, out)
+	return append(failed, runSetupGroups(ctx, r, target, exports, root, out)...)
+}
+
+// runSetupGroups runs groups side by side, at most maxConcurrentRepos at a
+// time, and returns their failures in the order of groups. A group running
+// alone writes straight to out, so on a terminal its commands keep their
+// colours and progress display. Several write through a prefixWriter each,
+// which marks every line with its folder: their lines interleave.
+func runSetupGroups(ctx context.Context, r Reporter, target string, exports ports.Exports, groups []setupGroup, out io.Writer) []string {
+	if len(groups) == 0 {
+		return nil
+	}
+	names := make([]string, len(groups))
+	width := 0
+	for i, g := range groups {
+		names[i] = g.Folder
+		width = max(width, len(g.Folder))
+	}
+	r.Heading(fmt.Sprintf("Setup: %s ...", strings.Join(names, ", ")))
+
+	failures := make([]string, len(groups))
+	if len(groups) == 1 {
+		failures[0] = groups[0].run(ctx, r, target, exports, out, nil)
+	} else {
+		var mu sync.Mutex
+		shared := lockedReporter{mu: &mu, r: r}
+		forEachLimited(maxConcurrentRepos, groups, func(i int, g setupGroup) {
+			lines := &prefixWriter{mu: &mu, out: out, prefix: fmt.Sprintf("%-*s | ", width, g.Folder)}
+			failures[i] = g.run(ctx, shared, target, exports, out, lines)
+		})
+	}
+	return slices.DeleteFunc(failures, func(f string) bool { return f == "" })
+}
+
+// run executes the group's commands in order in target/<folder> and stops at
+// the first that fails, which it returns as "<folder>: <cmd>"; "" when all
+// passed. The commands write to out, or through lines when it is given, in
+// which case what r says about a command starts with the same prefix.
+func (g setupGroup) run(ctx context.Context, r Reporter, target string, exports ports.Exports, out io.Writer, lines *prefixWriter) string {
+	prefix := ""
+	if lines != nil {
+		out, prefix = lines, lines.prefix
+	}
+	for _, line := range g.Cmds {
+		r.Info(prefix + "$ " + line)
 		start := time.Now()
 
-		cmd := shellCommand(ctx, filepath.Join(target, it.Folder), it.Cmd, exports)
-		cmd.Stdout = stdout
-		cmd.Stderr = stderr
-
-		if err := cmd.Run(); err != nil {
-			r.Fail(fmt.Sprintf("%s: %s (%v)", it.Folder, it.Cmd, err))
-			failed = append(failed, fmt.Sprintf("%s: %s", it.Folder, it.Cmd))
-			skipFolder = it.Folder
-			continue
+		cmd := shellCommand(ctx, filepath.Join(target, g.Folder), line, exports)
+		cmd.Stdout = out
+		cmd.Stderr = out
+		err := cmd.Run()
+		if lines != nil {
+			// A last line without a newline belongs before the command's status.
+			if flushErr := lines.Flush(); err == nil {
+				err = flushErr
+			}
 		}
-		r.Done(fmt.Sprintf("%s: %s", it.Folder, it.Cmd), time.Since(start))
+		if err != nil {
+			r.Fail(fmt.Sprintf("%s: %s (%v)", g.Folder, line, err))
+			return fmt.Sprintf("%s: %s", g.Folder, line)
+		}
+		r.Done(fmt.Sprintf("%s: %s", g.Folder, line), time.Since(start))
 	}
-	return failed
+	return ""
 }

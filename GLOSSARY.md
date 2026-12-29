@@ -40,6 +40,10 @@ _Avoid_: orphan (a worktree registration whose directory is gone), stale repo, d
 Multiple **Working copies** living side-by-side inside the same **Meta workspace**, all symlinking the same **Harness dir**. Created via `mws clone` for parallel work.
 _Avoid_: duplicates, branches (overloaded with git).
 
+**Peer seeding**:
+Filling a new **Native repo** clone's object store from the same repo in **Peer working copies**, so only what no peer holds is downloaded. Branches, tags and the checked-out commit always come from the remote, and the new repo keeps no link to its peers: it is the repo a clone from the remote alone would give.
+_Avoid_: donor clone, local clone (both name the removed behaviour that inherited a peer's branches), cache, reference (overloaded with git refs).
+
 **Skeleton**:
 The template content embedded in the `mws` binary via `//go:embed`. Rendered into a fresh **Meta workspace** on `mws init`.
 _Avoid_: template (overloaded with go templates and GitHub template repos), boilerplate.
@@ -84,6 +88,7 @@ _Avoid_: state file, metadata file, dotfile (too broad).
 - An **Optional repo** is registered in the **mws config** but cloned only into the **Working copies** that ask for it (via the `mws clone` prompt/`--with` or `mws include`), unlike a default **Native repo** which lands in every copy.
 - A **Working copy** has zero or more **Worktrees**. A **Worktree** belongs to exactly one copy, moves with it on `mws rm` / `mws restore`, is never listed as a working copy (only counted), and shares that copy's ports and stack by copy.
 - **Peer working copies** share one **Harness dir** but each has its own **Native repo** clones.
+- **Peer seeding** takes objects only. A new **Native repo** never receives a peer's branches, stashes or unpushed commits, and removing a peer afterwards does not affect it.
 - The **mws config** is reachable from any **Working copy** by walking up to the **Meta workspace** root.
 - **Env staging** is owned by the **Meta workspace** and copied into a **Working copy**'s **Native repos** on `mws clone` per the mappings in the **mws config**. Env files in a working copy are independent of staging after the copy -- edits do not flow back.
 - **Setup commands** are owned per **Native repo** in the **mws config** and executed by `mws clone` against the new **Working copy** after clone and env-copy complete. They are the last step of clone; intra-repo commands are sequential and stop at the first failure, but a failure in one repo does not block other repos.

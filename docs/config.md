@@ -107,9 +107,9 @@ Shell commands run by `mws clone` against the cloned repo as the last step (afte
 Behavior:
 
 - Within one repo: commands run in array order and stop at the first non-zero exit.
-- Across repos: a failure in one repo does not block another. Each repo's setup runs independently.
-- The user is prompted once with a grouped list of every command before any run. Override with `--setup` (run without prompting) or `--no-setup` (skip entirely). The two flags are mutually exclusive. Without a terminal on stdin one of them is required, and `mws clone` fails before creating anything when neither is given.
-- Child stdout and stderr stream live to the terminal (both on mws's stderr, so stdout keeps only the new copy's path); long-running `pnpm install` / `go build` do not appear hung.
+- Across repos: repos run side by side, at most four at a time, and a failure in one does not block another. A command must not depend on another repo's setup having run; put a step that needs every repo ready under root `[[setup]]`, which runs after all of them.
+- The user is prompted once with a grouped list of every command, before `mws clone` or `mws include` creates anything. Override with `--setup` (run without prompting) or `--no-setup` (skip entirely). The two flags are mutually exclusive. Without a terminal on stdin one of them is required, and `mws clone` fails before creating anything when neither is given.
+- Child stdout and stderr stream live to the terminal (both on mws's stderr, so stdout keeps only the new copy's path); long-running `pnpm install` / `go build` do not appear hung. When several repos run, each line starts with `<folder> | ` and the commands write to a pipe, so they print without colours or progress bars. A repo that runs alone, and root `[[setup]]`, write straight to the terminal.
 - If any setup command failed, `mws clone` exits non-zero with a summary of `<folder>: <cmd>` failures. The working copy and its clones still exist; the user can read the streamed output and re-run the failing command by hand.
 - If the clone or env-copy phase failed for any repo, setup is skipped entirely.
 

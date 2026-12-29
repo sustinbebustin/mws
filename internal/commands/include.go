@@ -78,17 +78,20 @@ func runInclude(ctx context.Context, r Reporter, folder, copyName string, choice
 	}
 	// The repo's setup runs only when this run clones it; the root [[setup]]
 	// follows every render.
-	var items []setupItem
-	if missing := missingRepos(target, []config.Repo{repo}); len(missing) > 0 {
-		items = collectSetup(missing)
-	}
-	items = append(items, rootSetupItems(cfg)...)
+	missing := missingRepos(target, []config.Repo{repo})
+	items := append(collectSetup(missing), rootSetupItems(cfg)...)
 	if err := requireSetupChoice(choice, items, "mws include "+repo.Folder); err != nil {
 		return err
 	}
+	if choice, err = settleSetupChoice(choice, items); err != nil {
+		return err
+	}
 
-	if err := cloneNative(ctx, r, repo, target); err != nil {
-		return fmt.Errorf("%s: %w", repo.Folder, err)
+	if len(missing) == 0 {
+		r.Info(fmt.Sprintf("%s: already present, skipping", repo.Folder))
+	}
+	if failed := newCloner(r, ws, target).cloneAll(ctx, r, missing); len(failed) > 0 {
+		return fmt.Errorf("%s: %w", repo.Folder, failed[0].err)
 	}
 	wc := workingCopy{metaRoot: ws.MetaRoot, cfg: cfg, path: target}
 	wc.renderEnv(r, false)
@@ -102,7 +105,7 @@ func runInclude(ctx context.Context, r Reporter, folder, copyName string, choice
 		if err != nil {
 			return fmt.Errorf("included %s but no setup command ran: %w", repo.Folder, err)
 		}
-		if failed := runSetup(ctx, r, target, exports, items, os.Stderr, os.Stderr); len(failed) > 0 {
+		if failed := runSetup(ctx, r, target, exports, items, os.Stderr); len(failed) > 0 {
 			return fmt.Errorf("included %s but %d setup command(s) failed:\n  %s",
 				repo.Folder, len(failed), strings.Join(failed, "\n  "))
 		}
