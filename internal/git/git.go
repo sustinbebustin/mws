@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
@@ -45,6 +46,62 @@ func CommitAll(ctx context.Context, dir, message string) error {
 // Clone runs `git clone <src> <dst>`, streaming stdout/stderr through to the caller's.
 func Clone(ctx context.Context, src, dst string) error {
 	return runStreaming(ctx, "", "clone", src, dst)
+}
+
+// CloneSeeded clones url into dst as `git clone` does, taking the objects it
+// can from the repos in seeds and downloading only the rest (Peer seeding,
+// ADR-0018). Refs come from url alone, and dst keeps no link to a seed. git
+// skips a seed it cannot use: a shallow one, or a path that is no repository.
+// With live, git's output streams to stderr; without, it is kept for the
+// error.
+//
+// The steps are separate commands because a single
+// `git clone --reference --dissociate` fails at checkout on git 2.43 when a
+// seed has a commit-graph and already holds the remote's HEAD commit. A
+// failure leaves whatever was made at dst for the caller to remove.
+func CloneSeeded(ctx context.Context, url, dst string, seeds []string, live bool) error {
+	runGit := run
+	if live {
+		runGit = runStreaming
+	}
+	if len(seeds) == 0 {
+		return runGit(ctx, "", "clone", url, dst)
+	}
+	args := []string{"clone", "--no-checkout"}
+	for _, seed := range seeds {
+		args = append(args, "--reference-if-able", seed)
+	}
+	if err := runGit(ctx, "", append(args, url, dst)...); err != nil {
+		return err
+	}
+	if err := dissociate(ctx, dst, runGit); err != nil {
+		return err
+	}
+	return runGit(ctx, dst, "checkout", "-q")
+}
+
+// dissociate copies into repoDir's own object store every object it reaches
+// through an alternate, then drops the alternates, so the repo depends on
+// nothing outside itself. `git repack` fails when a reachable object is
+// missing, so its success means the copy is complete.
+func dissociate(ctx context.Context, repoDir string, runGit func(context.Context, string, ...string) error) error {
+	out, err := capture(ctx, repoDir, "rev-parse", "--git-path", "objects/info/alternates")
+	if err != nil {
+		return err
+	}
+	alternates := strings.TrimSpace(out)
+	if !filepath.IsAbs(alternates) {
+		alternates = filepath.Join(repoDir, alternates)
+	}
+	if _, err := os.Stat(alternates); errors.Is(err, os.ErrNotExist) {
+		return nil // git could use none of the seeds
+	} else if err != nil {
+		return err
+	}
+	if err := runGit(ctx, repoDir, "repack", "-a", "-d", "-q"); err != nil {
+		return err
+	}
+	return os.Remove(alternates)
 }
 
 // CurrentBranch returns the abbreviated HEAD ref for repoDir.
