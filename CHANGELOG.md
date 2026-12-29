@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-29
+
 ### Fixed
 - Creating several worktrees at once in one meta workspace no longer fails some of them with git's `could not lock config file <meta>/.git/config: File exists`, which Claude Code agents launched together with `isolation: "worktree"` ran into. Concurrent `mws wt new` and `mws wt hook create` runs now wait for each other at the one step that writes to the meta workspace repo, and a create no longer rewrites that repo's git config once the setting is there.
 
@@ -180,7 +182,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tag-driven release pipeline: pushing a `v*` tag publishes darwin and linux binaries (amd64 and arm64) to GitHub Releases via goreleaser, with checksums and a conventional-commit-grouped changelog.
 - Homebrew tap: every release pushes a formula to `sustinbebustin/homebrew-mws`, enabling `brew install sustinbebustin/mws/mws`.
 
-[Unreleased]: https://github.com/sustinbebustin/mws/compare/v0.10.1...HEAD
+[Unreleased]: https://github.com/sustinbebustin/mws/compare/v0.10.2...HEAD
+[0.10.2]: https://github.com/sustinbebustin/mws/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/sustinbebustin/mws/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/sustinbebustin/mws/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/sustinbebustin/mws/compare/v0.9.0...v0.9.1
