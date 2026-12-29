@@ -577,7 +577,7 @@ func claimLease(r Reporter, ws *project.Workspace, c workingCopy, sc slotClaim) 
 	if err != nil {
 		return leaseChange{}, err
 	}
-	unlock, err := ports.LockMeta(ws.MetaRoot)
+	unlock, err := project.LockMeta(ws.MetaRoot)
 	if err != nil {
 		return leaseChange{}, clierr.Failuref("%w; no lease was written", err)
 	}
@@ -731,7 +731,7 @@ func runPortsRelease(ctx context.Context, o output, name string, req leaseReques
 // it held: nil when the lease was unreadable, which it removes all the same.
 // It renders nothing; the caller re-renders the copy.
 func releaseLease(metaRoot, copyPath string) (*int, error) {
-	unlock, err := ports.LockMeta(metaRoot)
+	unlock, err := project.LockMeta(metaRoot)
 	if err != nil {
 		return nil, clierr.Failuref("%w; the lease was kept", err)
 	}
