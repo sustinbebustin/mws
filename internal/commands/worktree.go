@@ -177,8 +177,8 @@ func runWorktreeSetup(ctx context.Context, r Reporter, metaRoot string, cfg *con
 		}
 		items = collectSetup(repos)
 	}
-	items = append(items, collectSetup([]config.Repo{{Folder: ".", Setup: policy.Setup}})...)
-	failed := runSetup(ctx, r, res.Path, exports, items, w, w)
+	items = append(items, collectSetup([]config.Repo{{Folder: copyRootFolder, Setup: policy.Setup}})...)
+	failed := runSetup(ctx, r, res.Path, exports, items, w)
 	if len(failed) == 0 {
 		return nil
 	}

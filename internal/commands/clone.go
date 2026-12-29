@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/huh"
@@ -377,7 +378,7 @@ func cloneSetup(ctx context.Context, r Reporter, c workingCopy, choice setupChoi
 	if err != nil {
 		return "", fmt.Errorf("clone completed but no setup command ran: %w", err)
 	}
-	if failed := runSetup(ctx, r, c.path, exports, items, os.Stderr, os.Stderr); len(failed) > 0 {
+	if failed := runSetup(ctx, r, c.path, exports, items, os.Stderr); len(failed) > 0 {
 		return "", fmt.Errorf("clone completed but %d setup command(s) failed:\n  %s\nthe working copy is kept; fix the cause, then run the failed command(s) by hand",
 			len(failed), strings.Join(failed, "\n  "))
 	}
@@ -644,37 +645,113 @@ func shellCommand(ctx context.Context, dir, line string, exports ports.Exports) 
 	return cmd
 }
 
-// runSetup executes items in order against target/<folder>, with the working
-// copy's export set added to the environment. Commands inside a single repo
-// run sequentially and stop at the first non-zero exit; failures in one repo
-// do not block other repos. Returns "<folder>: <cmd>" strings for each
-// failure -- nil if everything passed. stdout/stderr are injected so
-// production can stream live to the terminal and tests can discard.
-func runSetup(ctx context.Context, r Reporter, target string, exports ports.Exports, items []setupItem, stdout, stderr io.Writer) []string {
-	var failed []string
-	var skipFolder, lastHeading string
+// copyRootFolder is the Folder of the setup commands that run at the root of
+// a working copy or worktree, after its repos' own.
+const copyRootFolder = "."
+
+// setupGroup is the setup commands of one folder, in the order they run.
+type setupGroup struct {
+	Folder string
+	Cmds   []string
+}
+
+// groupSetup gathers items by folder, keeping the order in which the folders
+// and each folder's commands appear.
+func groupSetup(items []setupItem) []setupGroup {
+	var groups []setupGroup
+	index := map[string]int{}
 	for _, it := range items {
-		if it.Folder == skipFolder {
-			continue
+		i, ok := index[it.Folder]
+		if !ok {
+			i = len(groups)
+			index[it.Folder] = i
+			groups = append(groups, setupGroup{Folder: it.Folder})
 		}
-		if it.Folder != lastHeading {
-			r.Heading(fmt.Sprintf("Setup: %s ...", it.Folder))
-			lastHeading = it.Folder
+		groups[i].Cmds = append(groups[i].Cmds, it.Cmd)
+	}
+	return groups
+}
+
+// runSetup executes items against target/<folder>, with the working copy's
+// export set added to the environment. The repos' commands run first, repos
+// side by side; the copyRootFolder commands follow once every repo is done.
+// The commands of one folder run in order and stop at the first non-zero
+// exit; a failure in one folder does not stop the others. Returns
+// "<folder>: <cmd>" for each failure, in the order of items -- nil if
+// everything passed. Command output goes to out, injected so production can
+// stream live to the terminal and tests can capture it.
+func runSetup(ctx context.Context, r Reporter, target string, exports ports.Exports, items []setupItem, out io.Writer) []string {
+	var repos, root []setupGroup
+	for _, g := range groupSetup(items) {
+		if g.Folder == copyRootFolder {
+			root = append(root, g)
+		} else {
+			repos = append(repos, g)
 		}
-		r.Info(fmt.Sprintf("$ %s", it.Cmd))
+	}
+	failed := runSetupGroups(ctx, r, target, exports, repos, out)
+	return append(failed, runSetupGroups(ctx, r, target, exports, root, out)...)
+}
+
+// runSetupGroups runs groups side by side, at most maxConcurrentRepos at a
+// time, and returns their failures in the order of groups. A group running
+// alone writes straight to out, so on a terminal its commands keep their
+// colours and progress display. Several write through a prefixWriter each,
+// which marks every line with its folder: their lines interleave.
+func runSetupGroups(ctx context.Context, r Reporter, target string, exports ports.Exports, groups []setupGroup, out io.Writer) []string {
+	if len(groups) == 0 {
+		return nil
+	}
+	names := make([]string, len(groups))
+	width := 0
+	for i, g := range groups {
+		names[i] = g.Folder
+		width = max(width, len(g.Folder))
+	}
+	r.Heading(fmt.Sprintf("Setup: %s ...", strings.Join(names, ", ")))
+
+	failures := make([]string, len(groups))
+	if len(groups) == 1 {
+		failures[0] = groups[0].run(ctx, r, target, exports, out, nil)
+	} else {
+		var mu sync.Mutex
+		shared := lockedReporter{mu: &mu, r: r}
+		forEachLimited(maxConcurrentRepos, groups, func(i int, g setupGroup) {
+			lines := &prefixWriter{mu: &mu, out: out, prefix: fmt.Sprintf("%-*s | ", width, g.Folder)}
+			failures[i] = g.run(ctx, shared, target, exports, out, lines)
+		})
+	}
+	return slices.DeleteFunc(failures, func(f string) bool { return f == "" })
+}
+
+// run executes the group's commands in order in target/<folder> and stops at
+// the first that fails, which it returns as "<folder>: <cmd>"; "" when all
+// passed. The commands write to out, or through lines when it is given, in
+// which case what r says about a command starts with the same prefix.
+func (g setupGroup) run(ctx context.Context, r Reporter, target string, exports ports.Exports, out io.Writer, lines *prefixWriter) string {
+	prefix := ""
+	if lines != nil {
+		out, prefix = lines, lines.prefix
+	}
+	for _, line := range g.Cmds {
+		r.Info(prefix + "$ " + line)
 		start := time.Now()
 
-		cmd := shellCommand(ctx, filepath.Join(target, it.Folder), it.Cmd, exports)
-		cmd.Stdout = stdout
-		cmd.Stderr = stderr
-
-		if err := cmd.Run(); err != nil {
-			r.Fail(fmt.Sprintf("%s: %s (%v)", it.Folder, it.Cmd, err))
-			failed = append(failed, fmt.Sprintf("%s: %s", it.Folder, it.Cmd))
-			skipFolder = it.Folder
-			continue
+		cmd := shellCommand(ctx, filepath.Join(target, g.Folder), line, exports)
+		cmd.Stdout = out
+		cmd.Stderr = out
+		err := cmd.Run()
+		if lines != nil {
+			// A last line without a newline belongs before the command's status.
+			if flushErr := lines.Flush(); err == nil {
+				err = flushErr
+			}
 		}
-		r.Done(fmt.Sprintf("%s: %s", it.Folder, it.Cmd), time.Since(start))
+		if err != nil {
+			r.Fail(fmt.Sprintf("%s: %s (%v)", g.Folder, line, err))
+			return fmt.Sprintf("%s: %s", g.Folder, line)
+		}
+		r.Done(fmt.Sprintf("%s: %s", g.Folder, line), time.Since(start))
 	}
-	return failed
+	return ""
 }

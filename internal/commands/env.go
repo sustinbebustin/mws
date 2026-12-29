@@ -168,7 +168,7 @@ func runEnvSync(ctx context.Context, o output, name string, all, dryRun bool, ch
 
 // rootSetupItems are the root [[setup]] commands, run at the copy root.
 func rootSetupItems(cfg *config.Config) []setupItem {
-	return collectSetup([]config.Repo{{Folder: ".", Setup: cfg.Setup}})
+	return collectSetup([]config.Repo{{Folder: copyRootFolder, Setup: cfg.Setup}})
 }
 
 // renderMode is how far a render of a working copy goes.
@@ -243,7 +243,7 @@ func (c workingCopy) runRootSetup(ctx context.Context, r Reporter, setupOut io.W
 	if err != nil {
 		return fmt.Errorf("no root setup command ran: %w", err)
 	}
-	if failed := runSetup(ctx, r, c.path, exports, items, setupOut, setupOut); len(failed) > 0 {
+	if failed := runSetup(ctx, r, c.path, exports, items, setupOut); len(failed) > 0 {
 		return fmt.Errorf("%d root setup %s failed: %s; the env files were rendered. Fix the cause and rerun with --setup",
 			len(failed), plural(len(failed), "command", "commands"), strings.Join(failed, "; "))
 	}
