@@ -2,7 +2,9 @@
 
 > Superseded in part by the Update 2026-05-19 below: the `--local` optimisation
 > has been removed. Read the update first; the body of this ADR is preserved
-> for history.
+> for history. That update's remote-only clone is in turn replaced by
+> [ADR-0018](./0018-peer-seeding.md), which seeds a clone's objects from peers
+> and still takes its refs from the remote.
 
 Each **Working copy** holds its own clone of each **Native repo** with its own `.git/` directory (independent HEAD, index, branches). `mws clone <new-peer>` populates the new peer's native repos with `git clone --local <invoking-peer>/<folder> <new-peer>/<folder>`, falling back to a remote clone (URL from `.mws/config.toml`) if `--local` fails. After a successful local clone, the new peer's `origin` is rewritten to the URL from `.mws.toml` so `git push`/`pull`/`fetch` target the canonical remote, not the invoking peer's directory. The new peer's native repos check out each repo's default branch, not the invoking peer's current branch.
 
