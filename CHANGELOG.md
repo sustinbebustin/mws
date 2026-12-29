@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.3] - 2026-12-29
+
 ### Changed
 - Speed up `mws clone` and `mws include` in a meta workspace that already has a working copy: a new native repo reuses the git objects the same repo in the other copies holds and downloads only the rest. Its branches and commits still come from the configured URL alone, so it holds nothing a peer has not pushed and does not depend on the peer afterwards. If reusing a peer's objects fails, mws warns and clones from the remote alone.
 - Clone the repos of one `mws clone` at once, at most four at a time. Each prints one `cloned` line, and git's own output shows only for a repo that fails; a single repo still shows git's progress.
@@ -188,7 +190,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tag-driven release pipeline: pushing a `v*` tag publishes darwin and linux binaries (amd64 and arm64) to GitHub Releases via goreleaser, with checksums and a conventional-commit-grouped changelog.
 - Homebrew tap: every release pushes a formula to `sustinbebustin/homebrew-mws`, enabling `brew install sustinbebustin/mws/mws`.
 
-[Unreleased]: https://github.com/sustinbebustin/mws/compare/v0.10.2...HEAD
+[Unreleased]: https://github.com/sustinbebustin/mws/compare/v0.10.3...HEAD
+[0.10.3]: https://github.com/sustinbebustin/mws/compare/v0.10.2...v0.10.3
 [0.10.2]: https://github.com/sustinbebustin/mws/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/sustinbebustin/mws/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/sustinbebustin/mws/compare/v0.9.1...v0.10.0
